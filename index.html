@@ -510,18 +510,23 @@ function bizHome() {
   const tab = state.params.btab || "invoices";
   const tabs = [["invoices", "Hoá đơn"], ["prices", "Bảng giá"], ["stock", "Kho"], ["projects", "Dự án"], ["employees", "Nhân viên"]];
   if (r === "admin") tabs.push(["bonus", "Thưởng"]);
+  if (r === "admin") tabs.push(["finance", "Giải trình"]);
   if (r === "admin") tabs.push(["notify", "Thông báo"]);
   if (r === "admin") tabs.push(["attendance", "Chấm công"]);
   setContent(`
     <div class="section-title"><h2>Quản lý</h2></div>
-    <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}</button>`).join("")}</div>
+    <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}${k === "finance" ? ' <span id="finance-badge"></span>' : ""}</button>`).join("")}</div>
     <div id="bcontent">${loadingHTML()}</div>`);
   on("[data-btab]", "click", (e) => go("biz-home", { btab: e.currentTarget.dataset.btab }), content());
-  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
+  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
   if (r === "admin") (async () => {
     const { count } = await sb.from("biz_tasks").select("id", { count: "exact", head: true }).eq("status", "review");
     const el = document.getElementById("notify-badge");
     if (el && count > 0) el.innerHTML = `<span class="badge red" style="margin-left:2px">${count}</span>`;
+    // Badge "Giải trình": số giao dịch chờ
+    const { count: pendCount } = await sb.from("biz_bank_transactions").select("id", { count: "exact", head: true }).eq("status", "pending");
+    const el2 = document.getElementById("finance-badge");
+    if (el2 && pendCount > 0) el2.innerHTML = `<span class="badge red" style="margin-left:2px">${pendCount}</span>`;
   })();
 }
 
@@ -4332,6 +4337,209 @@ async function bizEmployees() {
   document.getElementById("emp-filter").onchange = renderList;
   document.getElementById("emp-status").onchange = renderList;
   renderList();
+}
+
+/* ============================================================
+   GIẢI TRÌNH GIAO DỊCH NGÂN HÀNG (Pha 1)
+   - Nhận giao dịch từ SePay (hoặc admin nhập tay)
+   - Admin chọn 1 trong 4 loại: Mua vật tư / Thưởng / Lương / Khác
+   - Nếu "Mua vật tư" → auto tạo biz_expenses + nhập kho
+   ============================================================ */
+async function bizFinance() {
+  bcontent().innerHTML = loadingHTML();
+  const [{ data: txs, error }, { data: summary }, { data: items }, { data: projects }, { data: leaders }] = await Promise.all([
+    sb.from("biz_bank_transactions").select("*,biz_explanations(*)").order("tx_time", { ascending: false }).limit(100),
+    sb.from("v_unexplained_fund").select("*").single(),
+    sb.from("biz_prices").select("id,name,unit_price,category").eq("category", "Linh kiện").order("name"),
+    sb.from("biz_projects").select("id,name").order("name"),
+    sb.from("profiles").select("id,full_name,email").order("full_name"),
+  ]);
+  if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}. Có thể chưa chạy schema SQL — xem file 1-schema.sql.</div>`; return; }
+  const s = summary || { out_amount: 0, in_amount: 0, count_tx: 0, count_overdue: 0 };
+  const itemMap = {}; (items || []).forEach(i => itemMap[i.id] = i);
+  const projMap = {}; (projects || []).forEach(p => projMap[p.id] = p.name);
+  const lstFmt = (dir) => dir === "out" ? '<span class="badge red">💸 Ra</span>' : '<span class="badge green">💰 Vào</span>';
+  const statusBadge = (t) => {
+    if (t.status === "explained") return '<span class="badge green">✓ Đã giải trình</span>';
+    if (t.status === "ignored") return '<span class="badge gray">Bỏ qua</span>';
+    const overdue = new Date(t.explanation_deadline) < new Date();
+    return overdue ? '<span class="badge red">⚠ Quá hạn</span>' : '<span class="badge amber">⏳ Chờ giải trình</span>';
+  };
+  const catLabel = (c) => ({ supplies: "🔧 Mua vật tư", bonus: "🎁 Thưởng", salary: "💰 Trả lương", other: "📎 Chi khác" })[c] || c;
+
+  const trows = (txs || []).map(t => {
+    const ex = (t.biz_explanations && t.biz_explanations[0]) || null;
+    const exInfo = ex ? `<div class="meta">→ ${catLabel(ex.category)}${ex.note ? `: ${esc(ex.note)}` : ""}</div>` : "";
+    return `<tr>
+      <td>${fmtDT(t.tx_time)}</td>
+      <td>${lstFmt(t.direction)}</td>
+      <td style="text-align:right;white-space:nowrap"><b>${fmtVND(t.amount)}</b></td>
+      <td>${esc(t.description || "—")}${exInfo}</td>
+      <td>${statusBadge(t)}</td>
+      <td style="white-space:nowrap">
+        ${t.status === "pending" ? `<button class="btn success sm" data-finex="${t.id}">Giải trình</button><button class="btn ghost sm" data-finig="${t.id}">Bỏ qua</button>` : ""}
+      </td></tr>`;
+  }).join("");
+
+  bcontent().innerHTML = `
+    <div class="card" style="margin-bottom:12px">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:baseline">
+        <div><div class="meta">Chưa giải trình</div><b style="font-size:20px;color:var(--red)">${fmtVND(s.out_amount)}</b> <span class="meta">(${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span></div>
+        <div style="margin-left:auto">
+          <button class="btn sm" id="fin-new">+ Nhập giao dịch tay</button>
+        </div>
+      </div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chiều</th><th style="text-align:right">Số tiền</th><th>Mô tả</th><th>Trạng thái</th><th></th></tr></thead>
+    <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào. Bấm "+ Nhập giao dịch tay" để test, hoặc chờ SePay webhook (Pha 2).</td></tr>`}</tbody></table></div>`;
+
+  // ========== NHẬP GIAO DỊCH TAY (để test) ==========
+  document.getElementById("fin-new").onclick = () => {
+    showModal("Nhập giao dịch tay", `
+      <div class="field"><label>Thời gian giao dịch</label>
+        <input id="fn-time" type="datetime-local" value="${toLocalInput(new Date().toISOString())}"/></div>
+      <div class="field"><label>Chiều</label>
+        <select id="fn-dir"><option value="out">💸 Ra (chi tiền)</option><option value="in">💰 Vào (thu tiền)</option></select></div>
+      <div class="field"><label>Số tiền (VNĐ)</label>
+        <input id="fn-amt" type="number" placeholder="VD: 450000"/></div>
+      <div class="field"><label>Mô tả / Nội dung CK</label>
+        <input id="fn-desc" placeholder="VD: Mua ESP32 shop Nhật Tảo"/></div>
+      <p class="help">Giao dịch này sẽ cần giải trình trong 48h. Khi Pha 2 có SePay, giao dịch sẽ tự về đây.</p>
+    `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="fn-save">Tạo giao dịch</button>`);
+    document.getElementById("fn-save").onclick = async (e) => {
+      const amt = Number(document.getElementById("fn-amt").value) || 0;
+      if (!amt) return toast("Nhập số tiền", "err");
+      e.target.disabled = true;
+      const { error } = await sb.from("biz_bank_transactions").insert({
+        tx_time: new Date(document.getElementById("fn-time").value).toISOString(),
+        amount: amt,
+        direction: document.getElementById("fn-dir").value,
+        description: document.getElementById("fn-desc").value.trim(),
+        source: "manual",
+        bank: "BIDV",
+      });
+      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+      toast("Đã tạo giao dịch chờ giải trình", "ok"); closeModal(); bizFinance();
+    };
+  };
+
+  // ========== BỎ QUA giao dịch ==========
+  on("[data-finig]", "click", async (e) => {
+    if (!confirm("Bỏ qua giao dịch này? (VD: giao dịch cá nhân, không liên quan công ty)")) return;
+    const { error } = await sb.from("biz_bank_transactions").update({ status: "ignored" }).eq("id", e.currentTarget.dataset.finig);
+    if (error) return toast("Lỗi: " + error.message, "err");
+    bizFinance();
+  }, bcontent());
+
+  // ========== GIẢI TRÌNH (modal với 4 tab) ==========
+  on("[data-finex]", "click", (e) => {
+    const txId = e.currentTarget.dataset.finex;
+    const tx = txs.find(t => t.id === txId);
+    if (!tx) return;
+    openExplainModal(tx, items || [], projects || [], leaders || []);
+  }, bcontent());
+}
+
+function openExplainModal(tx, items, projects, leaders) {
+  const amtStr = fmtVND(tx.amount);
+  const desc = tx.description || "(không có mô tả)";
+  showModal(`Giải trình ${amtStr} - ${tx.direction === "out" ? "Chi" : "Thu"}`, `
+    <div style="background:#f3f4f6;padding:10px;border-radius:6px;margin-bottom:12px">
+      <div class="meta">Giao dịch:</div>
+      <b>${amtStr}</b> · ${fmtDT(tx.tx_time)}<br>
+      <span class="meta">${esc(desc)}</span>
+    </div>
+    <div class="field"><label>Loại giao dịch *</label>
+      <select id="ex-cat">
+        <option value="supplies">🔧 Mua vật tư (sẽ tự nhập kho)</option>
+        <option value="bonus">🎁 Thưởng nhân viên</option>
+        <option value="salary">💰 Trả lương</option>
+        <option value="other">📎 Chi khác</option>
+      </select>
+    </div>
+    <div id="ex-dyn"></div>
+    <div class="field"><label>Ghi chú thêm (tuỳ chọn)</label>
+      <input id="ex-note" placeholder="VD: Mua gấp cho dự án TKVM1"/></div>
+    <p class="help">Khi giải trình xong, giao dịch chuyển sang "✓ Đã giải trình" và tự tạo các bản ghi liên quan.</p>
+  `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="ex-save">Lưu giải trình</button>`, "wide");
+
+  const dynEl = document.getElementById("ex-dyn");
+  const renderDyn = (cat) => {
+    if (cat === "supplies") {
+      dynEl.innerHTML = `
+        <div class="field"><label>Dự án (tuỳ chọn)</label>
+          <select id="ex-proj"><option value="">— Không gắn dự án —</option>${projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div>
+        <div class="field"><label>Danh sách mặt hàng *</label>
+          <div id="ex-items"></div>
+          <button type="button" class="btn ghost sm" id="ex-additem">+ Thêm mặt hàng</button>
+          <p class="help">Nhập mặt hàng + số lượng. Hệ thống sẽ tự tạo phiếu nhập kho.</p>
+        </div>`;
+      const itemsContainer = document.getElementById("ex-items");
+      const addItemRow = () => {
+        const idx = itemsContainer.children.length;
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center";
+        row.innerHTML = `
+          <select class="ex-item-id" style="flex:1"><option value="">— Chọn linh kiện —</option>${items.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join("")}</select>
+          <input type="number" class="ex-item-qty" placeholder="SL" style="width:70px" min="1"/>
+          <button type="button" class="btn danger sm ex-item-rm">✕</button>`;
+        row.querySelector(".ex-item-rm").onclick = () => row.remove();
+        itemsContainer.appendChild(row);
+      };
+      document.getElementById("ex-additem").onclick = addItemRow;
+      addItemRow();
+    } else if (cat === "bonus" || cat === "salary") {
+      dynEl.innerHTML = `
+        <div class="field"><label>Nhân viên nhận *</label>
+          <select id="ex-emp"><option value="">— Chọn —</option>${leaders.map(l => `<option value="${esc(l.full_name)}">${esc(l.full_name)}</option>`).join("")}</select></div>`;
+    } else {
+      dynEl.innerHTML = `<p class="help" style="color:var(--amber)">⚠ "Chi khác" sẽ được đánh dấu để review sau. Nhớ ghi chú rõ lý do.</p>`;
+    }
+  };
+  renderDyn("supplies");
+  document.getElementById("ex-cat").onchange = (e) => renderDyn(e.target.value);
+
+  document.getElementById("ex-save").onclick = async (e) => {
+    const cat = document.getElementById("ex-cat").value;
+    const note = document.getElementById("ex-note").value.trim();
+    let supplies_items = null, linked_project_id = null, linked_employee_name = null;
+    if (cat === "supplies") {
+      linked_project_id = document.getElementById("ex-proj").value || null;
+      const rows = Array.from(document.querySelectorAll("#ex-items > div"));
+      supplies_items = rows.map(r => ({
+        item_id: r.querySelector(".ex-item-id").value,
+        qty: Number(r.querySelector(".ex-item-qty").value) || 0,
+      })).filter(it => it.item_id && it.qty > 0);
+      if (!supplies_items.length) return toast("Nhập ít nhất 1 mặt hàng + số lượng", "err");
+    } else if (cat === "bonus" || cat === "salary") {
+      linked_employee_name = document.getElementById("ex-emp").value || null;
+      if (!linked_employee_name) return toast("Chọn nhân viên", "err");
+    }
+    e.target.disabled = true;
+    const { error } = await sb.from("biz_explanations").insert({
+      transaction_id: tx.id,
+      category: cat,
+      note: note || null,
+      linked_project_id,
+      linked_employee_name,
+      supplies_items,
+      created_by: state.profile.id,
+    });
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    // Nếu là supplies → tự tạo thêm khoản chi trong biz_expenses để khớp báo cáo
+    if (cat === "supplies" && linked_project_id) {
+      await sb.from("biz_expenses").insert({
+        project_id: linked_project_id,
+        amount: Number(tx.amount),
+        note: "Mua vật tư (từ giải trình)",
+        employee_name: state.profile.full_name || "",
+        expense_date: tx.tx_time.slice(0, 10),
+        paid: true,
+      });
+    }
+    toast("Đã giải trình. Trigger tự nhập kho + đổi trạng thái.", "ok");
+    closeModal(); bizFinance();
+  };
 }
 
 /* ---------- Thưởng (chỉ admin thao tác, không ai khác xem) ---------- */
