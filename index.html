@@ -4350,7 +4350,7 @@ async function bizFinance() {
   const [{ data: txs, error }, { data: summary }, { data: items }, { data: projects }, { data: leaders }] = await Promise.all([
     sb.from("biz_bank_transactions").select("*,biz_explanations(*)").order("tx_time", { ascending: false }).limit(100),
     sb.from("v_unexplained_fund").select("*").single(),
-    sb.from("biz_prices").select("id,name,unit_price,category").eq("category", "Linh kiện").order("name"),
+    sb.from("biz_price_items").select("id,name,unit,category").eq("category", "item").order("name"),
     sb.from("biz_projects").select("id,name").order("name"),
     sb.from("profiles").select("id,full_name,email").eq("role", "leader").order("full_name"),
   ]);
