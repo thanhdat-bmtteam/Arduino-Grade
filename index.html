@@ -4918,7 +4918,8 @@ async function bizStock() {
     <div class="pill-row">
       <input id="st-q" placeholder="🔎 Tìm tên linh kiện…" style="max-width:280px"/>
       <button class="btn secondary" id="st-csv">⬇ Xuất CSV</button>
-      <button class="btn" id="st-buy">🧾 Xuất phiếu nhập kho${(() => { const n = list.filter((p) => (qty[p.id] || 0) < 0).length; return n ? ` (${n})` : ""; })()}</button></div>
+      <button class="btn" id="st-buy">🧾 Xuất phiếu nhập kho${(() => { const n = list.filter((p) => (qty[p.id] || 0) < 0).length; return n ? ` (${n})` : ""; })()}</button>
+      <button class="btn secondary" id="st-audit">📋 Đối chiếu tháng này</button></div>
     <p class="meta" style="margin:0 0 8px">Nguồn linh kiện lấy từ <b>Bảng giá</b> (loại "Linh kiện"). Gõ số vào ô để chỉnh tồn kho (bấm Enter/rời ô để lưu).</p>
     <div class="table-wrap"><table><thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right;width:140px">Tồn kho</th></tr></thead>
     <tbody id="st-body">${list.map((p) => { const v = qty[p.id] || 0; return `<tr data-name="${esc((p.name || "").toLowerCase())}">
@@ -4935,6 +4936,7 @@ async function bizStock() {
     downloadCSV("ton-kho.csv", r);
   };
   document.getElementById("st-buy").onclick = () => openRestockModal(list, qty);
+  document.getElementById("st-audit").onclick = () => openStockAuditModal(list, qty);
   on(".st-qty", "change", async (e) => {
     const inp = e.currentTarget; const id = inp.dataset.id;
     const v = Number(inp.value); if (Number.isNaN(v)) { inp.value = inp.dataset.prev; return; }
@@ -4989,6 +4991,98 @@ async function openRestockModal(list, qty) {
     if (document.getElementById("rs-apply").checked) applyRestock(picks);
   };
 }
+/* ============================================================
+   ĐỐI CHIẾU KHO THÁNG — admin đếm thực tế → so với hệ thống
+   ============================================================ */
+async function openStockAuditModal(list, qtyMap) {
+  // Dùng ngày hiện tại theo giờ VN
+  const vnNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Ho_Chi_Minh" }));
+  const periodMonth = `${vnNow.getFullYear()}-${String(vnNow.getMonth() + 1).padStart(2, "0")}-01`;
+  const periodLabel = `${vnNow.getMonth() + 1}/${vnNow.getFullYear()}`;
+
+  // Load các audit đã có của tháng này
+  const { data: existing } = await sb.from("biz_stock_audits").select("*").eq("period_month", periodMonth);
+  const audMap = {}; (existing || []).forEach(a => audMap[a.price_item_id] = a);
+
+  const rows = list.map(item => {
+    const sys = qtyMap[item.id] || 0;
+    const au = audMap[item.id] || {};
+    const counted = au.counted_qty != null ? au.counted_qty : "";
+    const note = au.note || "";
+    return `<tr>
+      <td>${esc(item.name)}</td>
+      <td style="text-align:right">${sys}</td>
+      <td style="text-align:right"><input type="number" class="audit-counted" data-id="${item.id}" data-sys="${sys}" value="${counted}" style="width:70px;text-align:right"/></td>
+      <td class="audit-diff" data-id="${item.id}" style="text-align:right;font-weight:600"></td>
+      <td><input type="text" class="audit-note" data-id="${item.id}" value="${esc(note)}" placeholder="Ghi chú nếu chênh" style="width:100%"/></td>
+    </tr>`;
+  }).join("");
+
+  showModal(`Đối chiếu kho tháng ${periodLabel}`, `
+    <p class="help">Đi đếm thực tế từng mặt hàng → nhập vào ô "Đếm thực". Bỏ trống nếu chưa đếm. Chênh lệch sẽ báo đỏ.</p>
+    <div class="table-wrap" style="max-height:60vh;overflow:auto">
+      <table style="font-size:13px"><thead style="position:sticky;top:0;background:#fff;z-index:1">
+        <tr><th>Mặt hàng</th><th style="text-align:right">Tồn hệ thống</th><th style="text-align:right">Đếm thực</th><th style="text-align:right">Chênh</th><th>Ghi chú</th></tr>
+      </thead><tbody>${rows || `<tr><td colspan="5" class="empty">Chưa có linh kiện nào trong Bảng giá.</td></tr>`}</tbody></table>
+    </div>
+    <div id="audit-summary" style="margin-top:10px;padding:10px;background:#f3f4f6;border-radius:6px"></div>
+  `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button><button class="btn" id="audit-save">💾 Lưu kết quả đối chiếu</button>`, "wide");
+
+  const updateDiff = () => {
+    let totalOK = 0, totalChenh = 0, totalChuaDem = 0;
+    document.querySelectorAll(".audit-counted").forEach(inp => {
+      const id = inp.dataset.id;
+      const sys = Number(inp.dataset.sys) || 0;
+      const v = inp.value.trim();
+      const diffEl = document.querySelector(`.audit-diff[data-id="${id}"]`);
+      if (v === "") {
+        diffEl.textContent = "—";
+        diffEl.style.color = "var(--muted)";
+        totalChuaDem++;
+      } else {
+        const counted = Number(v) || 0;
+        const d = counted - sys;
+        diffEl.textContent = d > 0 ? `+${d}` : String(d);
+        diffEl.style.color = d === 0 ? "var(--green)" : "var(--red)";
+        if (d === 0) totalOK++; else totalChenh++;
+      }
+    });
+    document.getElementById("audit-summary").innerHTML = `
+      <b>Tổng kết:</b>
+      <span class="badge green">✓ Khớp: ${totalOK}</span>
+      <span class="badge red">⚠ Chênh: ${totalChenh}</span>
+      <span class="badge gray">Chưa đếm: ${totalChuaDem}</span>`;
+  };
+  updateDiff();
+  document.querySelectorAll(".audit-counted").forEach(inp => inp.addEventListener("input", updateDiff));
+
+  document.getElementById("audit-save").onclick = async (e) => {
+    e.target.disabled = true;
+    const audits = [];
+    document.querySelectorAll(".audit-counted").forEach(inp => {
+      const id = inp.dataset.id;
+      const sys = Number(inp.dataset.sys) || 0;
+      const v = inp.value.trim();
+      const counted = v === "" ? null : Number(v);
+      const noteEl = document.querySelector(`.audit-note[data-id="${id}"]`);
+      const note = noteEl ? noteEl.value.trim() : "";
+      audits.push({
+        period_month: periodMonth,
+        price_item_id: id,
+        system_qty: sys,
+        counted_qty: counted,
+        note: note || null,
+        audited_at: counted != null ? new Date().toISOString() : null,
+        audited_by: counted != null ? state.profile.id : null,
+      });
+    });
+    const { error } = await sb.from("biz_stock_audits").upsert(audits, { onConflict: "period_month,price_item_id" });
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    toast(`Đã lưu đối chiếu tháng ${periodLabel}`, "ok");
+    closeModal();
+  };
+}
+
 async function applyRestock(picks) {
   const delta = {}; picks.forEach((p) => delta[p.id] = -p.qty); // âm = cộng lại kho
   await applyStockDelta(delta, { silent: true });
