@@ -4352,7 +4352,7 @@ async function bizFinance() {
     sb.from("v_unexplained_fund").select("*").single(),
     sb.from("biz_prices").select("id,name,unit_price,category").eq("category", "Linh kiện").order("name"),
     sb.from("biz_projects").select("id,name").order("name"),
-    sb.from("profiles").select("id,full_name,email").order("full_name"),
+    sb.from("profiles").select("id,full_name,email").eq("role", "leader").order("full_name"),
   ]);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}. Có thể chưa chạy schema SQL — xem file 1-schema.sql.</div>`; return; }
   const s = summary || { out_amount: 0, in_amount: 0, count_tx: 0, count_overdue: 0 };
