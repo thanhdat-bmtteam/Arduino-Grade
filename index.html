@@ -7212,7 +7212,6 @@ async function tabMyAttendance(cid) {
 
 /* ============================================================
    PHIẾU ĐỀ XUẤT XUẤT KHO
-   Chèn các function này vào CUỐI file index.html (trước </script>)
    ============================================================ */
 
 // ===== Cho Leader: xem kho + tạo đề xuất =====
@@ -7553,7 +7552,7 @@ function printStockRequest(req, proj, leader, prices) {
       <div><b>Người đề xuất</b>(Ký, ghi rõ họ tên)<br><br>${esc(leader)}</div>
       <div><b>Người duyệt / thủ kho</b>(Ký, ghi rõ họ tên)<br><br></div>
     </div>
-    <script>setTimeout(()=>window.print(), 300)</script>
+    <script>setTimeout(()=>window.print(), 300)<\/script>
     </body></html>`);
   win.document.close();
 }
