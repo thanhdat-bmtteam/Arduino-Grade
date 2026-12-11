@@ -4485,15 +4485,22 @@ function openExplainModal(tx, items, projects, leaders) {
           <p class="help">Nhập mặt hàng + số lượng. Hệ thống sẽ tự tạo phiếu nhập kho.</p>
         </div>`;
       const itemsContainer = document.getElementById("ex-items");
+      const priceById = {}; items.forEach(i => priceById[i.id] = i);
       const addItemRow = () => {
-        const idx = itemsContainer.children.length;
         const row = document.createElement("div");
         row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center";
         row.innerHTML = `
-          <select class="ex-item-id" style="flex:1"><option value="">— Chọn linh kiện —</option>${items.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join("")}</select>
-          <input type="number" class="ex-item-qty" placeholder="SL" style="width:70px" min="1"/>
+          <select class="ex-item-id" style="flex:2"><option value="">— Chọn linh kiện —</option>${items.map(i => `<option value="${i.id}" data-price="${i.price || 0}">${esc(i.name)}</option>`).join("")}</select>
+          <input type="number" class="ex-item-qty" placeholder="SL" style="width:60px" min="1"/>
+          <input type="number" class="ex-item-cost" placeholder="Đơn giá nhập" style="width:120px" title="Đơn giá nhập (default = bảng giá, có thể sửa)"/>
           <button type="button" class="btn danger sm ex-item-rm">✕</button>`;
         row.querySelector(".ex-item-rm").onclick = () => row.remove();
+        // Auto-fill đơn giá khi chọn linh kiện
+        row.querySelector(".ex-item-id").addEventListener("change", (e) => {
+          const opt = e.target.options[e.target.selectedIndex];
+          const costInp = row.querySelector(".ex-item-cost");
+          if (!costInp.value) costInp.value = Number(opt.dataset.price) || 0;
+        });
         itemsContainer.appendChild(row);
       };
       document.getElementById("ex-additem").onclick = addItemRow;
@@ -4519,6 +4526,7 @@ function openExplainModal(tx, items, projects, leaders) {
       supplies_items = rows.map(r => ({
         item_id: r.querySelector(".ex-item-id").value,
         qty: Number(r.querySelector(".ex-item-qty").value) || 0,
+        unit_cost: Number(r.querySelector(".ex-item-cost").value) || 0,
       })).filter(it => it.item_id && it.qty > 0);
       if (!supplies_items.length) return toast("Nhập ít nhất 1 mặt hàng + số lượng", "err");
     } else if (cat === "bonus" || cat === "salary") {
@@ -7336,27 +7344,48 @@ async function adminStockRequests() {
 async function openAdminReviewModal(req, projMap, leaderMap) {
   const proj = projMap[req.project_id] || {};
   const leader = leaderMap[req.leader_id] || "?";
-  // Load giá hiện tại
   const itemIds = (req.items || []).map(i => i.item_id);
+  // Load bảng giá + tính sẵn 2 giá gợi ý (Average + FIFO) cho mỗi item
   const { data: prices } = await sb.from("biz_price_items").select("id,name,unit,price").in("id", itemIds);
   const priceMap = {}; (prices || []).forEach(p => priceMap[p.id] = p);
-  let totalPreview = 0;
-  const itemRows = (req.items || []).map(it => {
+  // Query giá TB cho từng item (dùng SQL function)
+  const costMap = {};
+  await Promise.all((req.items || []).map(async (it) => {
+    const avgRes = await sb.rpc("fn_stock_avg_cost", { p_item_id: it.item_id });
+    costMap[it.item_id] = { avg: Number(avgRes.data) || 0 };
+  }));
+
+  const canApprove = req.status === "pending";
+  const canComplete = req.status === "approved";
+
+  const itemRows = (req.items || []).map((it, idx) => {
     const p = priceMap[it.item_id] || {};
-    const unitPrice = p.price || 0;
-    const amt = unitPrice * it.qty;
-    totalPreview += amt;
+    const cost = costMap[it.item_id] || { avg: 0 };
+    // Ưu tiên: giá đã lưu > giá TB > bảng giá
+    const defaultPrice = it.unit_price != null ? it.unit_price : (cost.avg || p.price || 0);
+    const amt = defaultPrice * it.qty;
+    const priceCell = canComplete
+      ? `<input type="number" class="sr-price" data-idx="${idx}" data-qty="${it.qty}" value="${defaultPrice}" style="width:120px;text-align:right"/>
+         <div class="meta" style="font-size:10px;margin-top:3px;display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap">
+           ${cost.avg > 0 ? `<button type="button" class="btn ghost sm" style="padding:1px 6px;font-size:10px" data-usecost="${cost.avg}" data-idx="${idx}" title="Giá vốn trung bình">📊 TB: ${fmtVND(cost.avg)}</button>` : ""}
+           ${p.price > 0 ? `<button type="button" class="btn ghost sm" style="padding:1px 6px;font-size:10px" data-usecost="${p.price}" data-idx="${idx}" title="Giá bảng">📋 BG: ${fmtVND(p.price)}</button>` : ""}
+         </div>`
+      : fmtVND(defaultPrice);
     return `<tr>
       <td>${esc(p.name || it.item_name)}</td>
       <td style="text-align:right">${it.qty}</td>
       <td>${esc(p.unit || it.unit || "")}</td>
-      <td style="text-align:right">${fmtVND(unitPrice)}</td>
-      <td style="text-align:right"><b>${fmtVND(amt)}</b></td>
+      <td style="text-align:right">${priceCell}</td>
+      <td style="text-align:right" class="sr-amt" data-idx="${idx}"><b>${fmtVND(amt)}</b></td>
     </tr>`;
   }).join("");
 
-  const canApprove = req.status === "pending";
-  const canComplete = req.status === "approved";
+  let totalPreview = (req.items || []).reduce((s, it) => {
+    const p = priceMap[it.item_id] || {};
+    const price = it.unit_price != null ? it.unit_price : (p.price || 0);
+    return s + price * it.qty;
+  }, 0);
+
   showModal(`Phiếu xuất kho ${req.code}`, `
     <div class="card" style="margin-bottom:10px">
       <div><b>Leader đề xuất:</b> ${esc(leader)}</div>
@@ -7364,10 +7393,11 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
       <div><b>Ngày yêu cầu:</b> ${fmtDate(req.request_date)}</div>
       <div><b>Trạng thái:</b> ${req.status}</div>
     </div>
+    ${canComplete ? `<div style="background:#fef3c7;padding:8px;border-radius:6px;margin-bottom:8px;font-size:13px">💡 Admin có thể <b>chỉnh đơn giá từng dòng</b> bên dưới cho đúng giá mua thực tế trước khi tạo HĐ (vì linh kiện có nhiều nguồn, giá khác nhau).</div>` : ""}
     <div class="table-wrap"><table>
       <thead><tr><th>Mặt hàng</th><th style="text-align:right">SL</th><th>ĐVT</th><th style="text-align:right">Đơn giá</th><th style="text-align:right">Thành tiền</th></tr></thead>
       <tbody>${itemRows}</tbody>
-      <tfoot><tr><td colspan="4" style="text-align:right"><b>Tổng</b></td><td style="text-align:right"><b style="color:var(--blue)">${fmtVND(totalPreview)}</b></td></tr></tfoot>
+      <tfoot><tr><td colspan="4" style="text-align:right"><b>Tổng</b></td><td style="text-align:right"><b id="sr-total" style="color:var(--blue)">${fmtVND(totalPreview)}</b></td></tr></tfoot>
     </table></div>
     ${canComplete ? `
       <div class="field" style="margin-top:10px">
@@ -7384,6 +7414,32 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
     ${canApprove ? '<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve">✓ Duyệt</button>' : ""}
     ${canComplete ? '<button class="btn" id="sr-complete">✅ Hoàn tất (auto tạo HĐ)</button>' : ""}
   `, "lg");
+
+  // Recompute total khi admin chỉnh đơn giá
+  if (canComplete) {
+    const updTotal = () => {
+      let total = 0;
+      document.querySelectorAll(".sr-price").forEach(inp => {
+        const price = Number(inp.value) || 0;
+        const qty = Number(inp.dataset.qty) || 0;
+        const amt = price * qty;
+        total += amt;
+        const amtCell = document.querySelector(`.sr-amt[data-idx="${inp.dataset.idx}"]`);
+        if (amtCell) amtCell.innerHTML = `<b>${fmtVND(amt)}</b>`;
+      });
+      document.getElementById("sr-total").textContent = fmtVND(total);
+    };
+    document.querySelectorAll(".sr-price").forEach(inp => inp.addEventListener("input", updTotal));
+    // Quick-fill từ các nút TB / FIFO / BG
+    document.querySelectorAll("[data-usecost]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        const idx = e.currentTarget.dataset.idx;
+        const price = Number(e.currentTarget.dataset.usecost) || 0;
+        const inp = document.querySelector(`.sr-price[data-idx="${idx}"]`);
+        if (inp) { inp.value = price; updTotal(); }
+      });
+    });
+  }
 
   document.getElementById("sr-print").onclick = () => printStockRequest(req, proj, leader, prices);
 
@@ -7418,14 +7474,21 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
       const file = document.getElementById("sr-photo").files[0];
       if (!file) return toast("Upload ảnh phiếu đã ký", "err");
       e.target.disabled = true;
+      // Lấy đơn giá admin đã chỉnh từ UI, gộp vào items
+      const newItems = (req.items || []).map((it, idx) => {
+        const inp = document.querySelector(`.sr-price[data-idx="${idx}"]`);
+        const unit_price = inp ? Number(inp.value) || 0 : (it.unit_price || 0);
+        return { ...it, unit_price };
+      });
       // Upload ảnh lên Supabase Storage
       const ext = file.name.split(".").pop() || "jpg";
       const path = `${req.code || req.id}_${Date.now()}.${ext}`;
       const { error: upErr } = await sb.storage.from("stock-photos").upload(path, file);
       if (upErr) { toast("Upload ảnh lỗi: " + upErr.message, "err"); e.target.disabled = false; return; }
       const { data: urlData } = sb.storage.from("stock-photos").getPublicUrl(path);
-      // Update status → trigger DB auto tạo HĐ + chi + trừ kho
+      // Update items + status → trigger DB dùng unit_price đã chỉnh tạo HĐ
       const { error } = await sb.from("biz_stock_requests").update({
+        items: newItems,
         status: "completed",
         completed_at: new Date().toISOString(),
         completed_by: state.profile.id,
