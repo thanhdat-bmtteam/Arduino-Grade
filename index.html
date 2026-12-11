@@ -553,7 +553,9 @@ const transportLabel = (t) => t === "ca_nhan" ? "Xe cá nhân" : t === "xe_om" ?
 function attDuration(start, end) { // giờ (thập phân); trả về NaN nếu không hợp lệ
   if (!start || !end) return NaN;
   const [sh, sm] = start.split(":").map(Number), [eh, em] = end.split(":").map(Number);
-  const s = sh * 60 + sm, e = eh * 60 + em; if (e <= s) return NaN;
+  let s = sh * 60 + sm, e = eh * 60 + em;
+  if (e < s) e += 24 * 60; // Ca qua ngày mới (vd vào 23:00, tan 02:00 hôm sau)
+  if (e === s) return NaN;
   return (e - s) / 60;
 }
 async function getAttRates() {
@@ -1028,19 +1030,6 @@ async function bizAttendance() {
               </td>
 
               <td style="white-space:nowrap">
-                ${
-                  x.lat != null && x.lng != null
-                    ? `<a href="https://www.google.com/maps?q=${x.lat},${x.lng}" target="_blank" rel="noopener" title="Vào ca: ${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}">📍 Vào</a>`
-                    : '<span class="meta" style="color:var(--amber)">⚠</span>'
-                }${
-                  x.lat_out != null && x.lng_out != null
-                    ? ` · <a href="https://www.google.com/maps?q=${x.lat_out},${x.lng_out}" target="_blank" rel="noopener" title="Tan ca: ${x.lat_out.toFixed(5)}, ${x.lng_out.toFixed(5)}">📍 Tan</a>`
-                    : (x.end_time ? ' · <span class="meta" style="color:var(--amber)">⚠</span>' : '')
-                }
-                ${!x.end_time ? '<div class="meta" style="color:var(--amber)">⏱ Chưa tan ca</div>' : ''}
-              </td>
-
-              <td style="white-space:nowrap">
 
                 ${
                   x.status === "pending" && x.end_time
@@ -1188,7 +1177,6 @@ async function bizAttendance() {
                       <th>Phương tiện</th>
                       <th>Trạng thái</th>
                       <th>Ghi chú</th>
-                      <th>Vị trí</th>
                       <th></th>
                     </tr>
                   </thead>
