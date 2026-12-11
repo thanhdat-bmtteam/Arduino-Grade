@@ -511,14 +511,15 @@ function bizHome() {
   const tabs = [["invoices", "Hoá đơn"], ["prices", "Bảng giá"], ["stock", "Kho"], ["projects", "Dự án"], ["employees", "Nhân viên"]];
   if (r === "admin") tabs.push(["bonus", "Thưởng"]);
   if (r === "admin") tabs.push(["finance", "Giải trình"]);
+  if (r === "admin") tabs.push(["stockreq", "Xuất kho"]);
   if (r === "admin") tabs.push(["notify", "Thông báo"]);
   if (r === "admin") tabs.push(["attendance", "Chấm công"]);
   setContent(`
     <div class="section-title"><h2>Quản lý</h2></div>
-    <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}${k === "finance" ? ' <span id="finance-badge"></span>' : ""}</button>`).join("")}</div>
+    <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}${k === "finance" ? ' <span id="finance-badge"></span>' : ""}${k === "stockreq" ? ' <span id="stockreq-badge"></span>' : ""}</button>`).join("")}</div>
     <div id="bcontent">${loadingHTML()}</div>`);
   on("[data-btab]", "click", (e) => go("biz-home", { btab: e.currentTarget.dataset.btab }), content());
-  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
+  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, stockreq: adminStockRequests, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
   if (r === "admin") (async () => {
     const { count } = await sb.from("biz_tasks").select("id", { count: "exact", head: true }).eq("status", "review");
     const el = document.getElementById("notify-badge");
@@ -527,6 +528,10 @@ function bizHome() {
     const { count: pendCount } = await sb.from("biz_bank_transactions").select("id", { count: "exact", head: true }).eq("status", "pending");
     const el2 = document.getElementById("finance-badge");
     if (el2 && pendCount > 0) el2.innerHTML = `<span class="badge red" style="margin-left:2px">${pendCount}</span>`;
+    // Badge "Xuất kho": số phiếu chờ duyệt
+    const { count: srCount } = await sb.from("biz_stock_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
+    const el3 = document.getElementById("stockreq-badge");
+    if (el3 && srCount > 0) el3.innerHTML = `<span class="badge red" style="margin-left:2px">${srCount}</span>`;
   })();
 }
 
@@ -3333,6 +3338,8 @@ async function openProjectModal(ex) {
   const leaderOptions = (leaders || []).map((l) => `<option value="${l.id}" ${ex.teaching_leader_id === l.id ? "selected" : ""}>${esc(l.full_name || l.email || "?")}</option>`).join("");
   showModal(ex.id ? "Sửa dự án" : "Tạo dự án", `
     <div class="field"><label>Tên dự án *</label><input id="pj-name" value="${esc(ex.name || "")}"/></div>
+    <div class="field"><label>Tên khách hàng / trường</label><input id="pj-customer" value="${esc(ex.customer_name || "")}" placeholder="VD: THPT Lê Quý Đôn"/>
+      <div class="help">Khi Admin duyệt phiếu xuất kho → tạo Hoá đơn tự động → cột "Đơn vị mua hàng" sẽ dùng tên này.</div></div>
     <div class="field"><label>Báo giá (đ)</label><input id="pj-quote" type="number" value="${ex.quote ?? 0}"/></div>
     <div class="field"><label>Leader dạy (dùng cho xếp lịch học)</label>
       <select id="pj-teacher">
@@ -3350,6 +3357,7 @@ async function openProjectModal(ex) {
     e.target.disabled = true;
     const payload = {
       name,
+      customer_name: document.getElementById("pj-customer").value.trim() || null,
       quote: Number(document.getElementById("pj-quote").value) || 0,
       note: document.getElementById("pj-note").value.trim(),
       teaching_leader_id: document.getElementById("pj-teacher").value || null,
@@ -5357,6 +5365,7 @@ function render() {
     "biz-home": bizHome,
     "my-tasks": leaderTasks,
     "my-att": leaderAttendance,
+    "my-stock": leaderStockView,
     "my-projects": guestProjects,
     "my-notify": userNotifications,
   };
@@ -5537,7 +5546,7 @@ function navItems() {
     ["admin-classes", "Lớp học", "🏫"], ["admin-regs", "Đăng ký", "📝"],
     ["biz-home", "Quản lý", "💼"],
   ];
-  if (r === "leader") return [["my-tasks", "Nhiệm vụ của tôi", "📋"], ["my-att", "Chấm công", "🕒"], ["my-notify", "Thông báo", "🔔"]];
+  if (r === "leader") return [["my-tasks", "Nhiệm vụ của tôi", "📋"], ["my-att", "Chấm công", "🕒"], ["my-stock", "Kho linh kiện", "📦"], ["my-notify", "Thông báo", "🔔"]];
   if (r === "accountant") return [["biz-home", "Quản lý", "💼"]];
   if (r === "gvhd" || r === "tg") return [["my-projects", "Dự án của tôi", "📁"], ["my-notify", "Thông báo", "🔔"]];
   if (r === "teacher") return [["teacher-classes", "Lớp của tôi", "🏫"]];
@@ -7200,6 +7209,355 @@ async function tabMyAttendance(cid) {
     <div class="table-wrap"><table><thead><tr><th>Ngày</th><th>Trạng thái</th></tr></thead>
     <tbody>${rows || `<tr><td colspan="2" class="empty">Chưa có dữ liệu điểm danh.</td></tr>`}</tbody></table></div></div>`;
 }
+
+/* ============================================================
+   PHIẾU ĐỀ XUẤT XUẤT KHO
+   Chèn các function này vào CUỐI file index.html (trước </script>)
+   ============================================================ */
+
+// ===== Cho Leader: xem kho + tạo đề xuất =====
+async function leaderStockView() {
+  setContent(`
+    <div class="section-title"><h2>Kho linh kiện</h2></div>
+    <div id="lsv-content">${loadingHTML()}</div>`);
+  const [{ data: items }, { data: stocks }, { data: myReqs }] = await Promise.all([
+    sb.from("biz_price_items").select("id,name,unit,category").eq("category", "item").order("name"),
+    sb.from("biz_stock").select("*"),
+    sb.from("biz_stock_requests").select("*").eq("leader_id", state.profile.id).order("created_at", { ascending: false }).limit(20),
+  ]);
+  const qty = {}; (stocks || []).forEach(r => qty[r.price_item_id] = Number(r.qty) || 0);
+  const list = items || [];
+  const stt = (s) => ({
+    pending: '<span class="badge amber">⏳ Chờ duyệt</span>',
+    approved: '<span class="badge blue">✓ Đã duyệt, chờ lấy</span>',
+    completed: '<span class="badge green">✓ Hoàn tất</span>',
+    rejected: '<span class="badge red">✕ Từ chối</span>',
+  })[s] || s;
+  const myReqRows = (myReqs || []).map(r => {
+    const itemCount = Array.isArray(r.items) ? r.items.length : 0;
+    return `<tr>
+      <td><b>${esc(r.code || "—")}</b></td>
+      <td>${fmtDate(r.request_date)}</td>
+      <td>${itemCount} loại</td>
+      <td>${stt(r.status)}</td>
+      <td>${r.admin_note ? `<span class="meta">${esc(r.admin_note)}</span>` : "—"}</td>
+    </tr>`;
+  }).join("");
+
+  document.getElementById("lsv-content").innerHTML = `
+    <div class="pill-row" style="margin-bottom:10px">
+      <button class="btn" id="lsv-new">+ Đề xuất xuất kho</button>
+      <input id="lsv-search" placeholder="🔎 Tìm linh kiện..." style="max-width:240px"/>
+    </div>
+    <h3 style="font-size:14px;margin:0 0 6px">Tồn kho hiện tại</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right">Tồn kho</th></tr></thead>
+      <tbody id="lsv-tbody">${list.map(p => `<tr data-name="${esc((p.name||"").toLowerCase())}">
+        <td>${esc(p.name)}</td><td>${esc(p.unit || "")}</td>
+        <td style="text-align:right"><b style="color:${(qty[p.id]||0) <= 0 ? 'var(--red)' : (qty[p.id]||0) < 5 ? 'var(--amber)' : 'var(--green)'}">${qty[p.id] || 0}</b></td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    <h3 style="font-size:14px;margin:16px 0 6px">Phiếu đề xuất của tôi</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Mã phiếu</th><th>Ngày yêu cầu</th><th>Mặt hàng</th><th>Trạng thái</th><th>Ghi chú admin</th></tr></thead>
+      <tbody>${myReqRows || `<tr><td colspan="5" class="empty">Chưa có phiếu nào.</td></tr>`}</tbody>
+    </table></div>`;
+
+  document.getElementById("lsv-search").oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#lsv-tbody tr").forEach(tr => {
+      tr.style.display = !q || (tr.dataset.name || "").includes(q) ? "" : "none";
+    });
+  };
+  document.getElementById("lsv-new").onclick = () => openStockRequestModal(list, qty);
+}
+
+async function openStockRequestModal(items, qtyMap) {
+  const { data: projects } = await sb.from("biz_projects")
+    .select("id,name")
+    .is("completed_at", null)
+    .order("created_at", { ascending: false });
+  const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+
+  showModal("Đề xuất xuất kho", `
+    <div class="row">
+      <div class="field"><label>Dự án *</label>
+        <select id="sr-proj"><option value="">— Chọn dự án —</option>
+          ${(projects || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+        </select></div>
+      <div class="field"><label>Ngày yêu cầu *</label>
+        <input id="sr-date" type="date" value="${todayStr}" min="${todayStr}"/></div>
+    </div>
+    <h3 style="font-size:14px;margin:12px 0 4px">Linh kiện cần xuất</h3>
+    <div id="sr-items"></div>
+    <button type="button" class="btn ghost sm" id="sr-additem">+ Thêm linh kiện</button>
+    <p class="help" style="margin-top:6px">Chọn linh kiện + số lượng. Hệ thống chặn nếu số lượng vượt tồn kho hiện tại.</p>
+  `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="sr-save">Gửi đề xuất</button>`, "lg");
+
+  const itemsBox = document.getElementById("sr-items");
+  const addRow = () => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center";
+    row.innerHTML = `
+      <select class="sr-item" style="flex:1"><option value="">— Chọn linh kiện —</option>
+        ${items.map(i => `<option value="${i.id}" data-stock="${qtyMap[i.id] || 0}" data-name="${esc(i.name)}" data-unit="${esc(i.unit || '')}">${esc(i.name)} (tồn: ${qtyMap[i.id] || 0})</option>`).join("")}
+      </select>
+      <input type="number" class="sr-qty" placeholder="SL" style="width:80px" min="1"/>
+      <span class="sr-stock meta" style="font-size:11px;min-width:80px"></span>
+      <button type="button" class="btn danger sm sr-rm">✕</button>`;
+    row.querySelector(".sr-rm").onclick = () => row.remove();
+    const sel = row.querySelector(".sr-item");
+    const qtyIn = row.querySelector(".sr-qty");
+    const stockLbl = row.querySelector(".sr-stock");
+    const check = () => {
+      const opt = sel.options[sel.selectedIndex];
+      const stock = opt ? Number(opt.dataset.stock) || 0 : 0;
+      const q = Number(qtyIn.value) || 0;
+      if (!opt.value) { stockLbl.textContent = ""; qtyIn.setCustomValidity(""); return; }
+      stockLbl.innerHTML = q > stock
+        ? `<span style="color:var(--red)">⚠ Vượt tồn (${stock})</span>`
+        : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
+      qtyIn.setCustomValidity(q > stock ? "Số lượng vượt tồn kho" : "");
+    };
+    sel.onchange = qtyIn.oninput = check;
+    itemsBox.appendChild(row);
+  };
+  document.getElementById("sr-additem").onclick = addRow;
+  addRow();
+
+  document.getElementById("sr-save").onclick = async (e) => {
+    const projId = document.getElementById("sr-proj").value;
+    const reqDate = document.getElementById("sr-date").value;
+    if (!projId) return toast("Chọn dự án", "err");
+    if (!reqDate) return toast("Chọn ngày yêu cầu", "err");
+    const rows = Array.from(document.querySelectorAll("#sr-items > div"));
+    const items2 = [];
+    for (const r of rows) {
+      const sel = r.querySelector(".sr-item");
+      const opt = sel.options[sel.selectedIndex];
+      const qtyVal = Number(r.querySelector(".sr-qty").value) || 0;
+      const stock = Number(opt.dataset.stock) || 0;
+      if (!opt.value || qtyVal <= 0) continue;
+      if (qtyVal > stock) return toast(`"${opt.dataset.name}" vượt tồn (${stock}), không cho gửi`, "err");
+      items2.push({
+        item_id: opt.value,
+        item_name: opt.dataset.name,
+        unit: opt.dataset.unit,
+        qty: qtyVal,
+      });
+    }
+    if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
+    e.target.disabled = true;
+    const { error } = await sb.from("biz_stock_requests").insert({
+      project_id: projId,
+      leader_id: state.profile.id,
+      request_date: reqDate,
+      items: items2,
+      status: "pending",
+    });
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    toast("Đã gửi đề xuất, chờ Admin duyệt", "ok");
+    closeModal();
+    leaderStockView();
+  };
+}
+
+// ===== Cho Admin: xem/duyệt/hoàn tất =====
+async function adminStockRequests() {
+  bcontent().innerHTML = loadingHTML();
+  const [{ data: reqs, error }, { data: projects }, { data: leaders }] = await Promise.all([
+    sb.from("biz_stock_requests").select("*").in("status", ["pending", "approved"]).order("created_at", { ascending: false }),
+    sb.from("biz_projects").select("id,name,customer_name"),
+    sb.from("profiles").select("id,full_name"),
+  ]);
+  if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}</div>`; return; }
+  const projMap = {}; (projects || []).forEach(p => projMap[p.id] = p);
+  const leaderMap = {}; (leaders || []).forEach(l => leaderMap[l.id] = l.full_name);
+  const stt = (s) => ({
+    pending: '<span class="badge amber">⏳ Chờ duyệt</span>',
+    approved: '<span class="badge blue">✓ Đã duyệt, chờ lấy</span>',
+  })[s] || s;
+  const rows = (reqs || []).map(r => {
+    const itemCount = Array.isArray(r.items) ? r.items.length : 0;
+    const proj = projMap[r.project_id];
+    return `<tr>
+      <td><b>${esc(r.code || "—")}</b></td>
+      <td>${esc(leaderMap[r.leader_id] || "?")}</td>
+      <td>${esc(proj ? proj.name : "?")}${proj && proj.customer_name ? `<div class="meta">${esc(proj.customer_name)}</div>` : ""}</td>
+      <td>${fmtDate(r.request_date)}</td>
+      <td>${itemCount} loại</td>
+      <td>${stt(r.status)}</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" data-srview="${r.id}">👁 Xem</button>
+      </td></tr>`;
+  }).join("");
+  bcontent().innerHTML = `
+    <h3 style="font-size:14px;margin:0 0 8px">Phiếu đề xuất đang xử lý</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Mã</th><th>Leader</th><th>Dự án</th><th>Ngày YC</th><th>Mặt hàng</th><th>Trạng thái</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="empty">Không có phiếu đang xử lý.</td></tr>`}</tbody>
+    </table></div>
+    <p class="meta" style="margin-top:8px">Phiếu đã hoàn tất sẽ hiện trong tab Hoá đơn (đã tự tạo HĐ + khoản chi + trừ kho).</p>`;
+  const reqMap = {}; (reqs || []).forEach(r => reqMap[r.id] = r);
+  on("[data-srview]", "click", (e) => openAdminReviewModal(reqMap[e.currentTarget.dataset.srview], projMap, leaderMap), bcontent());
+}
+
+async function openAdminReviewModal(req, projMap, leaderMap) {
+  const proj = projMap[req.project_id] || {};
+  const leader = leaderMap[req.leader_id] || "?";
+  // Load giá hiện tại
+  const itemIds = (req.items || []).map(i => i.item_id);
+  const { data: prices } = await sb.from("biz_price_items").select("id,name,unit,price").in("id", itemIds);
+  const priceMap = {}; (prices || []).forEach(p => priceMap[p.id] = p);
+  let totalPreview = 0;
+  const itemRows = (req.items || []).map(it => {
+    const p = priceMap[it.item_id] || {};
+    const unitPrice = p.price || 0;
+    const amt = unitPrice * it.qty;
+    totalPreview += amt;
+    return `<tr>
+      <td>${esc(p.name || it.item_name)}</td>
+      <td style="text-align:right">${it.qty}</td>
+      <td>${esc(p.unit || it.unit || "")}</td>
+      <td style="text-align:right">${fmtVND(unitPrice)}</td>
+      <td style="text-align:right"><b>${fmtVND(amt)}</b></td>
+    </tr>`;
+  }).join("");
+
+  const canApprove = req.status === "pending";
+  const canComplete = req.status === "approved";
+  showModal(`Phiếu xuất kho ${req.code}`, `
+    <div class="card" style="margin-bottom:10px">
+      <div><b>Leader đề xuất:</b> ${esc(leader)}</div>
+      <div><b>Dự án:</b> ${esc(proj.name || "?")}${proj.customer_name ? ` <span class="meta">(KH: ${esc(proj.customer_name)})</span>` : ""}</div>
+      <div><b>Ngày yêu cầu:</b> ${fmtDate(req.request_date)}</div>
+      <div><b>Trạng thái:</b> ${req.status}</div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Mặt hàng</th><th style="text-align:right">SL</th><th>ĐVT</th><th style="text-align:right">Đơn giá</th><th style="text-align:right">Thành tiền</th></tr></thead>
+      <tbody>${itemRows}</tbody>
+      <tfoot><tr><td colspan="4" style="text-align:right"><b>Tổng</b></td><td style="text-align:right"><b style="color:var(--blue)">${fmtVND(totalPreview)}</b></td></tr></tfoot>
+    </table></div>
+    ${canComplete ? `
+      <div class="field" style="margin-top:10px">
+        <label>📸 Ảnh phiếu đã ký (bắt buộc khi hoàn tất)</label>
+        <input id="sr-photo" type="file" accept="image/*"/>
+        <p class="help">Upload ảnh chụp phiếu đã có đủ chữ ký Leader + Admin.</p>
+      </div>
+    ` : ""}
+    <div class="field"><label>Ghi chú admin</label>
+      <input id="sr-adminnote" value="${esc(req.admin_note || '')}"/></div>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
+    <button class="btn ghost" id="sr-print">🖨 In PDF</button>
+    ${canApprove ? '<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve">✓ Duyệt</button>' : ""}
+    ${canComplete ? '<button class="btn" id="sr-complete">✅ Hoàn tất (auto tạo HĐ)</button>' : ""}
+  `, "lg");
+
+  document.getElementById("sr-print").onclick = () => printStockRequest(req, proj, leader, prices);
+
+  if (canApprove) {
+    document.getElementById("sr-approve").onclick = async (e) => {
+      e.target.disabled = true;
+      const { error } = await sb.from("biz_stock_requests").update({
+        status: "approved",
+        approved_at: new Date().toISOString(),
+        approved_by: state.profile.id,
+        admin_note: document.getElementById("sr-adminnote").value.trim() || null,
+      }).eq("id", req.id);
+      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+      toast("Đã duyệt. In phiếu, Leader đi lấy đồ, rồi bấm Hoàn tất.", "ok");
+      closeModal(); adminStockRequests();
+    };
+    document.getElementById("sr-reject").onclick = async (e) => {
+      const note = prompt("Lý do từ chối:", "");
+      if (note === null) return;
+      e.target.disabled = true;
+      await sb.from("biz_stock_requests").update({
+        status: "rejected",
+        admin_note: note || "Không hợp lệ",
+      }).eq("id", req.id);
+      toast("Đã từ chối", "ok");
+      closeModal(); adminStockRequests();
+    };
+  }
+
+  if (canComplete) {
+    document.getElementById("sr-complete").onclick = async (e) => {
+      const file = document.getElementById("sr-photo").files[0];
+      if (!file) return toast("Upload ảnh phiếu đã ký", "err");
+      e.target.disabled = true;
+      // Upload ảnh lên Supabase Storage
+      const ext = file.name.split(".").pop() || "jpg";
+      const path = `${req.code || req.id}_${Date.now()}.${ext}`;
+      const { error: upErr } = await sb.storage.from("stock-photos").upload(path, file);
+      if (upErr) { toast("Upload ảnh lỗi: " + upErr.message, "err"); e.target.disabled = false; return; }
+      const { data: urlData } = sb.storage.from("stock-photos").getPublicUrl(path);
+      // Update status → trigger DB auto tạo HĐ + chi + trừ kho
+      const { error } = await sb.from("biz_stock_requests").update({
+        status: "completed",
+        completed_at: new Date().toISOString(),
+        completed_by: state.profile.id,
+        photo_url: urlData.publicUrl,
+        admin_note: document.getElementById("sr-adminnote").value.trim() || null,
+      }).eq("id", req.id);
+      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+      toast("✓ Hoàn tất. Đã tạo HĐ + khoản chi + trừ kho tự động.", "ok");
+      closeModal(); adminStockRequests();
+    };
+  }
+}
+
+function printStockRequest(req, proj, leader, prices) {
+  const priceMap = {}; (prices || []).forEach(p => priceMap[p.id] = p);
+  let total = 0;
+  const rows = (req.items || []).map((it, idx) => {
+    const p = priceMap[it.item_id] || {};
+    const unitPrice = p.price || 0;
+    const amt = unitPrice * it.qty;
+    total += amt;
+    return `<tr><td style="text-align:center">${idx + 1}</td><td>${esc(p.name || it.item_name)}</td><td style="text-align:center">${esc(p.unit || it.unit || "")}</td><td style="text-align:center">${it.qty}</td><td style="text-align:right">${unitPrice.toLocaleString("vi-VN")}</td><td style="text-align:right">${amt.toLocaleString("vi-VN")}</td></tr>`;
+  }).join("");
+  const win = window.open("", "_blank", "width=800,height=900");
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${req.code}</title>
+    <style>
+      body { font-family: "Times New Roman", serif; padding: 30px; color:#000 }
+      h2 { text-align:center; margin:0 }
+      .header { text-align:center; margin-bottom:20px }
+      .info { margin:16px 0 }
+      table { width:100%; border-collapse:collapse; margin:16px 0 }
+      th, td { border:1px solid #000; padding:6px 8px; font-size:13px }
+      th { background:#f3f4f6 }
+      .sign { display:flex; justify-content:space-around; margin-top:60px; text-align:center }
+      .sign div { width:40% }
+      .sign b { display:block; margin-bottom:60px }
+      @media print { body { padding:15px } }
+    </style></head><body>
+    <div class="header">
+      <div style="font-size:11px">BMT Tech &amp; Edu</div>
+      <h2>PHIẾU XUẤT KHO</h2>
+      <div><b>Số: ${req.code}</b></div>
+    </div>
+    <div class="info">
+      <div><b>Người đề xuất:</b> ${esc(leader)}</div>
+      <div><b>Dự án:</b> ${esc(proj.name || "")}${proj.customer_name ? ` (Khách hàng: ${esc(proj.customer_name)})` : ""}</div>
+      <div><b>Ngày yêu cầu:</b> ${fmtDate(req.request_date)}</div>
+      ${req.admin_note ? `<div><b>Ghi chú:</b> ${esc(req.admin_note)}</div>` : ""}
+    </div>
+    <table>
+      <thead><tr><th style="width:40px">STT</th><th>Tên linh kiện</th><th style="width:60px">ĐVT</th><th style="width:60px">SL</th><th style="width:100px">Đơn giá</th><th style="width:120px">Thành tiền</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td colspan="5" style="text-align:right"><b>TỔNG</b></td><td style="text-align:right"><b>${total.toLocaleString("vi-VN")}đ</b></td></tr></tfoot>
+    </table>
+    <div class="sign">
+      <div><b>Người đề xuất</b>(Ký, ghi rõ họ tên)<br><br>${esc(leader)}</div>
+      <div><b>Người duyệt / thủ kho</b>(Ký, ghi rõ họ tên)<br><br></div>
+    </div>
+    <script>setTimeout(()=>window.print(), 300)</script>
+    </body></html>`);
+  win.document.close();
+}
+
 
 /* ----------------------------- Start ------------------------------------ */
 boot();
