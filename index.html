@@ -4394,21 +4394,17 @@ async function bizFinance() {
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:baseline">
         <div><div class="meta">Chưa giải trình</div><b style="font-size:20px;color:var(--red)">${fmtVND(s.out_amount)}</b> <span class="meta">(${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span></div>
         <div style="margin-left:auto">
-          <button class="btn sm" id="fin-new">📱 Dán SMS BIDV / Nhập tay</button>
+          <button class="btn sm" id="fin-new">+ Nhập giao dịch tay</button>
         </div>
       </div>
     </div>
     <div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chiều</th><th style="text-align:right">Số tiền</th><th>Mô tả</th><th>Trạng thái</th><th></th></tr></thead>
     <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào. Bấm "+ Nhập giao dịch tay" để test, hoặc chờ SePay webhook (Pha 2).</td></tr>`}</tbody></table></div>`;
 
-  // ========== NHẬP GIAO DỊCH TAY + DÁN SMS BIDV ==========
+  // ========== NHẬP GIAO DỊCH TAY ==========
   document.getElementById("fin-new").onclick = () => {
-    showModal("Nhập giao dịch BIDV", `
-      <div class="field" style="background:#eff6ff;padding:10px;border-radius:6px;border-left:3px solid #2553d6">
-        <label style="color:#1e40af"><b>📱 Dán SMS BIDV vào đây</b> — tự điền các ô bên dưới</label>
-        <textarea id="fn-sms" rows="3" placeholder="VD: BIDV: TK 8850*** -450,000VND luc 14:30 10/12. Noi dung: Mua ESP32" style="width:100%;font-family:monospace;font-size:12px;margin-top:4px"></textarea>
-        <p class="help" style="margin:4px 0 0">Copy toàn bộ tin nhắn BIDV từ iPhone → paste vào đây. App tự parse. Nếu parse sai, chỉnh tay các ô bên dưới.</p>
-      </div>
+    showModal("Nhập giao dịch tay", `
+      <p class="help" style="margin-bottom:10px">Dùng khi mua tiền mặt hoặc SePay chưa push giao dịch về kịp. Giao dịch MB/BIDV qua ngân hàng → auto về app, không cần nhập tay.</p>
       <div class="field"><label>Thời gian giao dịch</label>
         <input id="fn-time" type="datetime-local" value="${toLocalInput(new Date().toISOString())}"/></div>
       <div class="field"><label>Chiều</label>
@@ -4419,70 +4415,6 @@ async function bizFinance() {
         <input id="fn-desc" placeholder="VD: Mua ESP32 shop Nhật Tảo"/></div>
       <p class="help">Giao dịch này sẽ cần giải trình trong 48h.</p>
     `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="fn-save">Tạo giao dịch</button>`);
-
-    // Parser SMS BIDV - thông minh, linh hoạt
-    const parseBIDVSMS = (text) => {
-      const out = { amount: null, direction: null, time: null, description: "" };
-      if (!text || text.length < 10) return out;
-      // 1. Số tiền + chiều (+/- hoặc keyword)
-      const m = text.match(/([+\-])?\s*([\d.,]+)\s*(?:VND|VNĐ|VNDd?|đ|d)\b/i);
-      if (m) {
-        out.amount = parseInt(m[2].replace(/[.,]/g, ""), 10);
-        if (m[1] === "-") out.direction = "out";
-        else if (m[1] === "+") out.direction = "in";
-      }
-      if (!out.direction) {
-        const txLower = text.toLowerCase();
-        if (/ghi\s*n[ơo]|chuyen\s*di|giảm|giam|gd\s*ra|-\s*\d/i.test(txLower)) out.direction = "out";
-        else if (/ghi\s*c[óo]|nhan\s*tien|nhận|tăng|tang|gd\s*vao|\+\s*\d/i.test(txLower)) out.direction = "in";
-        else out.direction = "out"; // default
-      }
-      // 2. Thời gian - thử nhiều pattern
-      // Pattern 1: HH:MM DD/MM/YYYY hoặc HH:MM DD/MM
-      let tm = text.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(?:ngay\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/i);
-      let h, mi, d, mo, y;
-      if (tm) {
-        [, h, mi, , d, mo, y] = tm;
-      } else {
-        // Pattern 2: DD/MM(/YYYY) HH:MM
-        tm = text.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s+(\d{1,2}):(\d{2})/);
-        if (tm) [, d, mo, y, h, mi] = tm;
-      }
-      if (h != null) {
-        y = y ? (y.length === 2 ? "20" + y : y) : new Date().getFullYear();
-        const iso = `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}T${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}:00+07:00`;
-        const dt = new Date(iso);
-        if (!isNaN(dt.getTime())) out.time = dt.toISOString();
-      }
-      // 3. Mô tả - sau "Noi dung:", "ND:", "GD:", "Content:"
-      const dm = text.match(/(?:n[ộo]i\s*dung|nd|gd|content|noidung)[\s:]+([^\n]+?)(?:\.\s*SD|\s*SD|\n|$)/i);
-      if (dm) out.description = dm[1].trim();
-      else {
-        // Fallback: lấy phần text sau số tiền đến hết dòng
-        const parts = text.split(/[.\n]/);
-        out.description = parts.find(p => !p.match(/VND|VNĐ|TK|\d{2}:\d{2}/i)) || "";
-        out.description = out.description.trim().slice(0, 100);
-      }
-      return out;
-    };
-
-    // Auto-parse khi paste SMS
-    document.getElementById("fn-sms").addEventListener("input", (e) => {
-      const text = e.target.value.trim();
-      if (text.length < 10) return;
-      const p = parseBIDVSMS(text);
-      let filled = [];
-      if (p.amount) { document.getElementById("fn-amt").value = p.amount; filled.push("số tiền"); }
-      if (p.direction) { document.getElementById("fn-dir").value = p.direction; filled.push("chiều"); }
-      if (p.description) { document.getElementById("fn-desc").value = p.description; filled.push("mô tả"); }
-      if (p.time) {
-        const d = new Date(p.time);
-        const pad = (n) => String(n).padStart(2, "0");
-        document.getElementById("fn-time").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-        filled.push("thời gian");
-      }
-      if (filled.length) toast("✓ Đã parse: " + filled.join(", "), "ok");
-    });
 
     document.getElementById("fn-save").onclick = async (e) => {
       const amt = Number(document.getElementById("fn-amt").value) || 0;
