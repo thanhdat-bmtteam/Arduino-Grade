@@ -3991,22 +3991,31 @@ async function openShareModal(f, p) {
 async function leaderTasks() {
   const r = state.profile.role;
   if (r !== "leader" && r !== "admin") { routeDefault(); return; }
-  setContent(`<div class="section-title"><h2>Nhiệm vụ của tôi</h2></div><div id="mt-body">${loadingHTML()}</div>`);
+  const view = state.params.mtview || "project"; // "project" | "deadline"
+  setContent(`<div class="section-title"><h2>Nhiệm vụ của tôi</h2></div>
+    <div class="tabbar" style="margin-bottom:10px">
+      <button data-mtview="project" class="${view === "project" ? "active" : ""}">📋 Theo dự án</button>
+      <button data-mtview="deadline" class="${view === "deadline" ? "active" : ""}">⏰ Theo deadline</button>
+    </div>
+    <div id="mt-body">${loadingHTML()}</div>`);
+  on("[data-mtview]", "click", (e) => go("my-tasks", { mtview: e.currentTarget.dataset.mtview }), content());
   const me = state.profile.id;
   const norm = (x) => String(x || "").trim().toLowerCase();
   const isMine = (t) => norm(t.assignee_id) === norm(me);
   const [{ data: tasks }, { data: leaders }, { data: projects }] = await Promise.all([
     sb.from("biz_tasks").select("*").order("deadline", { ascending: true, nullsFirst: false }),
     sb.from("profiles").select("id,full_name").eq("role", "leader"),
-    sb.from("biz_projects").select("id,name,drive_url"),
+    sb.from("biz_projects").select("id,name,drive_url,completed_at"),
   ]);
   const { data: progressAll } = await sb.from("biz_progress").select("*").order("report_date", { ascending: false });
   const leaderById = {}; (leaders || []).forEach((l) => leaderById[l.id] = l.full_name);
-  const projById = {}; (projects || []).forEach((p) => projById[p.id] = p);
-  // các dự án MÌNH có tham gia
-  const myProjIds = new Set((tasks || []).filter(isMine).map((t) => t.project_id));
-  console.log("[my-tasks] me=", me, "tổng task đọc được=", (tasks || []).length, "task giao cho tôi=", (tasks || []).filter(isMine).length);
-  const groups = [...myProjIds].map((pid) => ({ p: projById[pid], list: (tasks || []).filter((t) => t.project_id === pid) })).filter((g) => g.p);
+  // Chỉ giữ dự án CHƯA hoàn tất
+  const projById = {}; (projects || []).forEach((p) => { if (!p.completed_at) projById[p.id] = p; });
+  // Các dự án mình có task VÀ chưa hoàn tất
+  const myProjIds = new Set((tasks || []).filter(t => isMine(t) && projById[t.project_id]).map((t) => t.project_id));
+  console.log("[my-tasks] me=", me, "view=", view, "task của tôi=", (tasks || []).filter(isMine).length);
+  // Chỉ lấy task của MÌNH (không hiện task của leader khác)
+  const groups = [...myProjIds].map((pid) => ({ p: projById[pid], list: (tasks || []).filter((t) => t.project_id === pid && isMine(t)) })).filter((g) => g.p);
   // Lương của mình: khoản chi có employee_name = tên Leader (khớp theo profiles.biz_employee_id → biz_employees.name; nếu chưa liên kết thì so tên đầy đủ)
   let empName = null;
   if (state.profile.biz_employee_id) {
@@ -4021,33 +4030,43 @@ async function leaderTasks() {
     : s === "review" ? '<span class="badge amber">Chờ duyệt</span>'
     : s === "revise" ? '<span class="badge red">Cần sửa</span>'
     : '<span class="badge gray">Chờ làm</span>';
+  // Format deadline cho task row
+  const dlBadge = (t) => {
+    if (!t.deadline) return "";
+    const d = new Date(t.deadline);
+    const diff = d - new Date();
+    const days = Math.ceil(diff / 86400000);
+    if (t.status === "done") return "";
+    if (diff < 0) return ` <span class="badge red" style="font-size:11px">⚠ Trễ ${-days}d</span>`;
+    if (days <= 1) return ` <span class="badge red" style="font-size:11px">🔥 Còn <24h</span>`;
+    if (days <= 3) return ` <span class="badge amber" style="font-size:11px">⏰ ${days}d</span>`;
+    return ` <span class="meta" style="font-size:11px;color:var(--muted)">⏰ ${days}d (${fmtDate(t.deadline)})</span>`;
+  };
+  const taskActionHTML = (t) => {
+    const isBaoGia = t.title === "Báo giá";
+    if (t.status === "todo" || t.status === "revise") {
+      return isBaoGia
+        ? `<div style="display:inline-flex;gap:4px;align-items:center;justify-content:flex-end"><input class="mt-bg-amt" data-tid="${t.id}" type="number" value="${Number(t.amount) || ""}" placeholder="đ" style="width:88px;padding:6px 8px;text-align:right;font-size:12px"/><button class="btn success sm" data-mtsubmit="${t.id}" style="padding:6px 10px">Gửi</button></div>`
+        : `<button class="btn success sm" data-mtdone="${t.id}">✓ Đã hoàn tất</button>`;
+    }
+    if (t.status === "review") return `<button class="btn ghost sm" data-mtundone="${t.id}">Rút lại</button>`;
+    return "";
+  };
   const projBlock = (g) => {
-    const mineFirst = g.list.slice().sort((a, b) => (isMine(a) ? -1 : 1) - (isMine(b) ? -1 : 1));
-    const rows = mineFirst.map((t) => {
-      const mine = isMine(t);
+    const rows = g.list.map((t) => {
       const noteHTML = t.admin_note && (t.status === "revise" || t.status === "done") ? `<div class="meta" style="color:${t.status === "revise" ? "var(--red)" : "var(--muted)"}">💬 ${esc(t.admin_note)}</div>` : "";
-      const isBaoGia = t.title === "Báo giá";
-      let actionHTML = "";
-      if (mine && (t.status === "todo" || t.status === "revise")) {
-        actionHTML = isBaoGia
-          ? `<div style="display:inline-flex;gap:4px;align-items:center;justify-content:flex-end"><input class="mt-bg-amt" data-tid="${t.id}" type="number" value="${Number(t.amount) || ""}" placeholder="đ" style="width:88px;padding:6px 8px;text-align:right;font-size:12px"/><button class="btn success sm" data-mtsubmit="${t.id}" style="padding:6px 10px">Gửi</button></div>`
-          : `<button class="btn success sm" data-mtdone="${t.id}">✓ Đã hoàn tất</button>`;
-      } else if (mine && t.status === "review") {
-        actionHTML = `<button class="btn ghost sm" data-mtundone="${t.id}">Rút lại</button>`;
-      }
-      const rowClass = [mine ? "" : "", t.status === "done" ? "mt-done-row" : ""].filter(Boolean).join(" ");
-      return `<tr class="${rowClass}"${mine ? ' style="background:rgba(37,83,214,.06)"' : ""}>
-        <td><b>${esc(t.title)}</b>${t.title === "Báo giá" && Number(t.amount) > 0 ? ` <span class="badge blue">${fmtVND(t.amount)}</span>` : ""}${noteHTML}</td>
-        <td>${esc(leaderById[t.assignee_id] || "(chưa giao)")}${mine ? ' <span class="badge blue">Tôi</span>' : ""}</td>
+      const rowClass = t.status === "done" ? "mt-done-row" : "";
+      return `<tr class="${rowClass}">
+        <td><b>${esc(t.title)}</b>${t.title === "Báo giá" && Number(t.amount) > 0 ? ` <span class="badge blue">${fmtVND(t.amount)}</span>` : ""}${dlBadge(t)}${noteHTML}</td>
         <td>${stx(t.status)}</td>
-        <td style="text-align:right;white-space:nowrap">${actionHTML}</td></tr>`;
+        <td style="text-align:right;white-space:nowrap">${taskActionHTML(t)}</td></tr>`;
     }).join("");
     return `<div class="card" data-mtcard="${g.p.id}"><div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
         <b>${esc(g.p.name)}</b>
 </div>
       <div class="table-wrap" style="margin-top:8px"><table style="table-layout:fixed;width:100%">
-        <colgroup><col style="width:30%"><col style="width:24%"><col style="width:16%"><col style="width:30%"></colgroup>
-        <thead><tr><th>Phần việc</th><th>Người phụ trách</th><th>Trạng thái</th><th style="text-align:right">Hành động</th></tr></thead>
+        <colgroup><col style="width:52%"><col style="width:16%"><col style="width:32%"></colgroup>
+        <thead><tr><th>Phần việc</th><th>Trạng thái</th><th style="text-align:right">Hành động</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
       ${r === "admin" ? `
       <h3 style="font-size:13px;margin:12px 0 2px">Thông báo tiến độ</h3>
@@ -4068,10 +4087,55 @@ https://…"></textarea></div>
   // Đếm số lượng để hiển thị trên nút toggle
   const nDoneTasks = (tasks || []).filter((t) => isMine(t) && t.status === "done").length;
   const nPaidPays  = (pays || []).filter((x) => x.paid).length;
+  // Build view Deadline: flat list của tất cả task mình, sort theo deadline tăng dần
+  const myActiveTasks = (tasks || []).filter(t => isMine(t) && projById[t.project_id] && t.status !== "done");
+  myActiveTasks.sort((a, b) => {
+    if (!a.deadline && !b.deadline) return 0;
+    if (!a.deadline) return 1;
+    if (!b.deadline) return -1;
+    return new Date(a.deadline) - new Date(b.deadline);
+  });
+  // Nhóm theo quá hạn / hôm nay / tuần này / sau
+  const now = new Date();
+  const buckets = { overdue: [], today: [], week: [], later: [], noDeadline: [] };
+  myActiveTasks.forEach(t => {
+    if (!t.deadline) { buckets.noDeadline.push(t); return; }
+    const dl = new Date(t.deadline);
+    const dDays = Math.floor((dl - now) / 86400000);
+    if (dDays < 0) buckets.overdue.push(t);
+    else if (dDays < 1) buckets.today.push(t);
+    else if (dDays < 7) buckets.week.push(t);
+    else buckets.later.push(t);
+  });
+  const deadlineRow = (t) => {
+    const projName = projById[t.project_id] ? projById[t.project_id].name : "?";
+    return `<tr>
+      <td><b>${esc(t.title)}</b>${t.title === "Báo giá" && Number(t.amount) > 0 ? ` <span class="badge blue">${fmtVND(t.amount)}</span>` : ""}<div class="meta">📂 ${esc(projName)}</div>${t.admin_note && t.status === "revise" ? `<div class="meta" style="color:var(--red)">💬 ${esc(t.admin_note)}</div>` : ""}</td>
+      <td>${t.deadline ? `<b>${fmtDate(t.deadline)}</b><div class="meta">${new Date(t.deadline).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Ho_Chi_Minh" })}</div>` : '<span class="meta">—</span>'}</td>
+      <td>${stx(t.status)}</td>
+      <td style="text-align:right;white-space:nowrap">${taskActionHTML(t)}</td></tr>`;
+  };
+  const bucketBlock = (title, items, color) => items.length ? `
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;margin:0 0 8px;color:${color}">${title} <span class="badge" style="background:${color};color:#fff">${items.length}</span></h3>
+      <div class="table-wrap"><table style="table-layout:fixed;width:100%">
+        <colgroup><col style="width:45%"><col style="width:18%"><col style="width:15%"><col style="width:22%"></colgroup>
+        <thead><tr><th>Phần việc</th><th>Hạn chót</th><th>Trạng thái</th><th style="text-align:right">Hành động</th></tr></thead>
+        <tbody>${items.map(deadlineRow).join("")}</tbody></table></div></div>` : "";
+  const deadlineView = `
+    ${bucketBlock("⚠ QUÁ HẠN", buckets.overdue, "#dc2626")}
+    ${bucketBlock("🔥 HÔM NAY / Sắp hết hạn", buckets.today, "#ea580c")}
+    ${bucketBlock("⏰ TRONG 7 NGÀY", buckets.week, "#ca8a04")}
+    ${bucketBlock("📅 SAU 7 NGÀY", buckets.later, "#2563eb")}
+    ${bucketBlock("➖ KHÔNG CÓ DEADLINE", buckets.noDeadline, "#6b7280")}
+    ${myActiveTasks.length === 0 ? `<div class="empty"><div class="em">✨</div><p>Không có nhiệm vụ nào chờ làm. Nghỉ ngơi đi!</p></div>` : ""}
+  `;
   document.getElementById("mt-body").innerHTML = `
     <style>.mt-done-row.hidden,.mt-paid-row.hidden{display:none}</style>
-    ${nDoneTasks > 0 ? `<div style="margin:0 0 10px"><button class="btn ghost sm" id="mt-toggle-done">👁 Hiện ${nDoneTasks} phần việc đã duyệt</button></div>` : ""}
-    ${groups.length ? groups.map(projBlock).join("") : `<div class="empty"><div class="em">📋</div><p>Bạn chưa được giao phần việc nào.</p><p class="meta">ID của bạn: <code>${esc(me)}</code>${(tasks || []).length ? ` · đọc được ${(tasks || []).length} task nhưng không có task nào gắn ID này.` : " · không đọc được task nào (RLS?)."}</p></div>`}
+    ${view === "deadline" ? deadlineView : `
+      ${nDoneTasks > 0 ? `<div style="margin:0 0 10px"><button class="btn ghost sm" id="mt-toggle-done">👁 Hiện ${nDoneTasks} phần việc đã duyệt</button></div>` : ""}
+      ${groups.length ? groups.map(projBlock).join("") : `<div class="empty"><div class="em">📋</div><p>Bạn chưa được giao phần việc nào (trong các dự án đang chạy).</p></div>`}
+    `}
     <h3 style="font-size:14px;margin:18px 0 6px">Lương của tôi</h3>
     <p class="meta">Tính theo tên: <b>${esc(empName || "")}</b>${state.profile.biz_employee_id ? "" : " <span class=\"badge amber\">chưa liên kết Nhân viên</span>"}</p>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin:6px 0 10px">
