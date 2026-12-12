@@ -3635,9 +3635,13 @@ async function projectDetail(p) {
         if (dateStr) {
           const t = timeStr || "23:59";
           if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) return toast("Giờ sai định dạng (HH:MM 24h, VD 23:59)", "err");
-          // Ép timezone VN (+07:00) rõ ràng, không phụ thuộc browser tz
           deadlineISO = new Date(`${dateStr}T${t}:00+07:00`).toISOString();
-          console.log("[deadline save]", { dateStr, timeStr: t, deadlineISO, display: new Date(deadlineISO).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) });
+          // Cảnh báo nếu deadline đã trễ (nhập backdated)
+          if (!ex.id && new Date(deadlineISO) < new Date()) {
+            if (!confirm("⚠ Deadline đã trễ so với hiện tại. Đây là nhập backdated?\n\nOK → Lưu + TỰ MIỄN PHẠT (vì lỗi admin nhập trễ, không phải lỗi leader)\nCancel → Chỉnh lại deadline")) {
+              e.target.disabled = false; return;
+            }
+          }
         }
         const amt = Number(document.getElementById("tk-amount").value) || null;
         e.target.disabled = true;
