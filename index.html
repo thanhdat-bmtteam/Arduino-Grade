@@ -4447,9 +4447,12 @@ async function bizFinance() {
 
   // Load summary đối chiếu
   const { data: finSum } = await sb.from("v_finance_summary").select("*").single();
-  const fs = finSum || { total_income: 0, total_expense: 0, advance_remaining: 0, total_in: 0, total_out: 0 };
+  const fs = finSum || { total_income: 0, total_expense: 0, total_withdrawal: 0, advance_remaining: 0, total_in: 0, total_out: 0 };
   const profit = Number(fs.total_income) - Number(fs.total_expense);
-  const systemBalance = Number(fs.total_in) - Number(fs.total_out);
+  const withdrawn = Number(fs.total_withdrawal);
+  const profitRemaining = profit - withdrawn;        // Lợi nhuận chưa rút = vẫn trong TK
+  const expectedBalance = profitRemaining + Number(fs.advance_remaining); // Số dư nên có
+  const systemBalance = Number(fs.total_in) - Number(fs.total_out);       // Số dư thực tế hệ thống tính (phải khớp expected)
   // Load snapshot số dư mới nhất
   const { data: lastSnap } = await sb.from("biz_balance_snapshots").select("*").order("snapshot_date", { ascending: false }).limit(1).maybeSingle();
   const diff = lastSnap ? Number(lastSnap.actual_balance) - systemBalance : null;
@@ -4464,16 +4467,26 @@ async function bizFinance() {
         </div>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px">
-      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💰 Tổng thu dự án</div><b style="color:var(--green)">${fmtVND(fs.total_income)}</b></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px">
+      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💰 Tổng thu DA</div><b style="color:var(--green)">${fmtVND(fs.total_income)}</b></div>
       <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💸 Tổng chi</div><b style="color:var(--red)">${fmtVND(fs.total_expense)}</b></div>
       <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">📊 Lợi nhuận</div><b style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profit)}</b></div>
-      <div class="card" style="margin:0;padding:10px" title="Khách đã tạm ứng để mình chi hộ mà chưa tiêu hết"><div class="meta" style="font-size:11px">📥 Tạm ứng còn trong TK</div><b style="color:var(--amber)">${fmtVND(fs.advance_remaining)}</b></div>
-      <div class="card" style="margin:0;padding:10px" title="Hệ thống tính dựa vào các giao dịch đã giải trình"><div class="meta" style="font-size:11px">🏦 Số dư hệ thống</div><b>${fmtVND(systemBalance)}</b></div>
-      ${lastSnap ? `<div class="card" style="margin:0;padding:10px;background:${Math.abs(diff) > 10000 ? '#fef3c7' : '#ecfdf5'}">
-        <div class="meta" style="font-size:11px">⚖ Chênh vs TK thực (${fmtDate(lastSnap.snapshot_date)})</div>
-        <b style="color:${Math.abs(diff) > 10000 ? 'var(--amber)' : 'var(--green)'}">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
-      </div>` : `<div class="card" style="margin:0;padding:10px;background:#f3f4f6"><div class="meta" style="font-size:11px">⚖ Chưa đối chiếu</div><b style="color:var(--muted)">Bấm "Đối chiếu số dư"</b></div>`}
+      <div class="card" style="margin:0;padding:10px" title="Chủ DN đã rút ra chi tiêu cá nhân"><div class="meta" style="font-size:11px">🏦 Đã rút LN</div><b style="color:var(--blue)">${fmtVND(withdrawn)}</b></div>
+      <div class="card" style="margin:0;padding:10px" title="Lợi nhuận còn chưa rút, đang nằm trong TK"><div class="meta" style="font-size:11px">💎 LN chưa rút</div><b style="color:${profitRemaining >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profitRemaining)}</b></div>
+      <div class="card" style="margin:0;padding:10px" title="Khách tạm ứng - đã chi hộ"><div class="meta" style="font-size:11px">📥 Tạm ứng còn</div><b style="color:var(--amber)">${fmtVND(fs.advance_remaining)}</b></div>
+    </div>
+    <div class="card" style="margin-bottom:12px;padding:12px;background:${Math.abs(systemBalance - expectedBalance) < 10000 ? '#ecfdf5' : '#fef3c7'};border-left:4px solid ${Math.abs(systemBalance - expectedBalance) < 10000 ? '#10b981' : '#d97706'}">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+        <div>
+          <div class="meta" style="font-size:12px">🧮 Công thức đối chiếu nội bộ</div>
+          <div style="font-size:13px"><b>${fmtVND(profitRemaining)}</b> (LN chưa rút) + <b>${fmtVND(fs.advance_remaining)}</b> (Tạm ứng còn) = <b style="color:${Math.abs(systemBalance - expectedBalance) < 10000 ? 'var(--green)' : 'var(--amber)'}">${fmtVND(expectedBalance)}</b></div>
+          <div class="meta" style="font-size:12px;margin-top:2px">Số dư hệ thống (từ giao dịch): <b>${fmtVND(systemBalance)}</b>${Math.abs(systemBalance - expectedBalance) >= 10000 ? ` · ⚠ Lệch <b>${fmtVND(systemBalance - expectedBalance)}</b> — có giao dịch chưa giải trình hoặc nhầm loại` : ' · ✓ Khớp'}</div>
+        </div>
+        ${lastSnap ? `<div style="text-align:right">
+          <div class="meta" style="font-size:12px">⚖ Đối chiếu MB thực (${fmtDate(lastSnap.snapshot_date)})</div>
+          <b style="color:${Math.abs(diff) > 10000 ? 'var(--amber)' : 'var(--green)'};font-size:16px">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
+        </div>` : ""}
+      </div>
     </div>
     <div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chiều</th><th style="text-align:right">Số tiền</th><th>Mô tả</th><th>Trạng thái</th><th></th></tr></thead>
     <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào. Bấm "+ Nhập giao dịch tay" để test, hoặc chờ SePay webhook (Pha 2).</td></tr>`}</tbody></table></div>`;
@@ -4578,13 +4591,16 @@ function openExplainModal(tx, items, projects, leaders) {
     </div>
     <div class="field"><label>Loại giao dịch *</label>
       <select id="ex-cat">
-        <optgroup label="💸 Chi tiền (ra)">
+        <optgroup label="💸 Chi tiền (ra - giảm lợi nhuận)">
           <option value="supplies">🔧 Mua vật tư (sẽ tự nhập kho)</option>
           <option value="bonus">🎁 Thưởng nhân viên</option>
           <option value="salary">💰 Trả lương</option>
           <option value="allowance">🧾 Phụ cấp (đi lại / ăn uống / giao hàng)</option>
-          <option value="advance_out">📤 Chi hộ khách (từ tiền tạm ứng)</option>
           <option value="other">📎 Chi khác</option>
+        </optgroup>
+        <optgroup label="💼 Ra tiền KHÔNG giảm lợi nhuận">
+          <option value="profit_withdrawal">🏦 Rút lợi nhuận (chủ DN rút tiền đã kiếm)</option>
+          <option value="advance_out">📤 Chi hộ khách (từ tiền tạm ứng)</option>
         </optgroup>
         <optgroup label="💰 Thu tiền (vào)">
           <option value="income_project">🏫 Thu dự án (Full / Tạm ứng)</option>
@@ -4674,6 +4690,15 @@ function openExplainModal(tx, items, projects, leaders) {
         <div class="field"><label>Ghi chú rõ chi cho ai, mua gì *</label>
           <input id="ex-advance-payer" placeholder="VD: Mua ESP32 cho thầy Minh"/></div>
         <p class="help">Nhớ: nếu sau này dư tiền → phải "Chi hộ" lần nữa (trả lại khách) hoặc ghi chú rõ.</p>`;
+    } else if (cat === "profit_withdrawal") {
+      dynEl.innerHTML = `
+        <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:8px;border-left:3px solid #2553d6;font-size:13px">
+          💼 Đây là tiền <b>chủ doanh nghiệp rút lợi nhuận</b> đã kiếm được để chi tiêu cá nhân.
+          <br>→ KHÔNG giảm lợi nhuận hệ thống, chỉ giảm số dư TK.
+          <br>→ Giúp đối chiếu: nếu số dư TK < Lợi nhuận → chênh = tiền đã rút.
+        </div>
+        <div class="field"><label>Mục đích rút (ghi chú)</label>
+          <input id="ex-withdraw-note" placeholder="VD: Rút lương chủ, chi tiêu cá nhân tháng 12"/></div>`;
     } else {
       dynEl.innerHTML = `<p class="help" style="color:var(--amber)">⚠ "Chi khác" sẽ được đánh dấu để review sau. Nhớ ghi chú rõ lý do.</p>`;
     }
@@ -4713,6 +4738,8 @@ function openExplainModal(tx, items, projects, leaders) {
     } else if (cat === "advance_out") {
       customNote = document.getElementById("ex-advance-payer").value.trim() + (note ? " — " + note : "");
       if (!document.getElementById("ex-advance-payer").value.trim()) return toast("Ghi chú chi cho ai/mua gì", "err");
+    } else if (cat === "profit_withdrawal") {
+      customNote = document.getElementById("ex-withdraw-note").value.trim() || "Rút lợi nhuận";
     }
 
     e.target.disabled = true;
