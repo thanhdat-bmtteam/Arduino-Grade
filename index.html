@@ -4445,17 +4445,78 @@ async function bizFinance() {
       </td></tr>`;
   }).join("");
 
+  // Load summary đối chiếu
+  const { data: finSum } = await sb.from("v_finance_summary").select("*").single();
+  const fs = finSum || { total_income: 0, total_expense: 0, advance_remaining: 0, total_in: 0, total_out: 0 };
+  const profit = Number(fs.total_income) - Number(fs.total_expense);
+  const systemBalance = Number(fs.total_in) - Number(fs.total_out);
+  // Load snapshot số dư mới nhất
+  const { data: lastSnap } = await sb.from("biz_balance_snapshots").select("*").order("snapshot_date", { ascending: false }).limit(1).maybeSingle();
+  const diff = lastSnap ? Number(lastSnap.actual_balance) - systemBalance : null;
+
   bcontent().innerHTML = `
     <div class="card" style="margin-bottom:12px">
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:baseline">
         <div><div class="meta">Chưa giải trình</div><b style="font-size:20px;color:var(--red)">${fmtVND(s.out_amount)}</b> <span class="meta">(${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span></div>
-        <div style="margin-left:auto">
+        <div style="margin-left:auto;display:flex;gap:6px">
+          <button class="btn secondary sm" id="fin-reconcile">⚖ Đối chiếu số dư</button>
           <button class="btn sm" id="fin-new">+ Nhập giao dịch tay</button>
         </div>
       </div>
     </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px">
+      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💰 Tổng thu dự án</div><b style="color:var(--green)">${fmtVND(fs.total_income)}</b></div>
+      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💸 Tổng chi</div><b style="color:var(--red)">${fmtVND(fs.total_expense)}</b></div>
+      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">📊 Lợi nhuận</div><b style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profit)}</b></div>
+      <div class="card" style="margin:0;padding:10px" title="Khách đã tạm ứng để mình chi hộ mà chưa tiêu hết"><div class="meta" style="font-size:11px">📥 Tạm ứng còn trong TK</div><b style="color:var(--amber)">${fmtVND(fs.advance_remaining)}</b></div>
+      <div class="card" style="margin:0;padding:10px" title="Hệ thống tính dựa vào các giao dịch đã giải trình"><div class="meta" style="font-size:11px">🏦 Số dư hệ thống</div><b>${fmtVND(systemBalance)}</b></div>
+      ${lastSnap ? `<div class="card" style="margin:0;padding:10px;background:${Math.abs(diff) > 10000 ? '#fef3c7' : '#ecfdf5'}">
+        <div class="meta" style="font-size:11px">⚖ Chênh vs TK thực (${fmtDate(lastSnap.snapshot_date)})</div>
+        <b style="color:${Math.abs(diff) > 10000 ? 'var(--amber)' : 'var(--green)'}">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
+      </div>` : `<div class="card" style="margin:0;padding:10px;background:#f3f4f6"><div class="meta" style="font-size:11px">⚖ Chưa đối chiếu</div><b style="color:var(--muted)">Bấm "Đối chiếu số dư"</b></div>`}
+    </div>
     <div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chiều</th><th style="text-align:right">Số tiền</th><th>Mô tả</th><th>Trạng thái</th><th></th></tr></thead>
     <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào. Bấm "+ Nhập giao dịch tay" để test, hoặc chờ SePay webhook (Pha 2).</td></tr>`}</tbody></table></div>`;
+
+  // ========== ĐỐI CHIẾU SỐ DƯ ==========
+  document.getElementById("fin-reconcile").onclick = () => {
+    const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+    showModal("Đối chiếu số dư TK", `
+      <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
+        💡 Mở app MB Bank → xem số dư thực tế → nhập vào đây. Hệ thống sẽ so với số dư tính được → báo lệch nếu có.
+      </div>
+      <div class="card" style="margin:0 0 10px;padding:10px;background:#f3f4f6">
+        <div><b>Số dư hệ thống tính:</b> <span style="color:var(--blue);font-weight:700">${fmtVND(systemBalance)}</span></div>
+        <div class="meta">= Tổng tiền vào ${fmtVND(fs.total_in)} - Tổng tiền ra ${fmtVND(fs.total_out)}</div>
+      </div>
+      <div class="field"><label>Ngày đối chiếu</label>
+        <input id="rec-date" type="date" value="${todayStr}"/></div>
+      <div class="field"><label>Số dư thực tế trên MB app (đ) *</label>
+        <input id="rec-actual" type="number" placeholder="VD: 5000000"/></div>
+      <div class="field"><label>Ghi chú</label>
+        <input id="rec-note" placeholder="VD: Kiểm cuối tháng 12"/></div>
+    `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="rec-save">Lưu đối chiếu</button>`);
+    document.getElementById("rec-save").onclick = async (e) => {
+      const actual = Number(document.getElementById("rec-actual").value) || 0;
+      if (!actual) return toast("Nhập số dư thực tế", "err");
+      e.target.disabled = true;
+      const diffVal = actual - systemBalance;
+      const { error } = await sb.from("biz_balance_snapshots").insert({
+        snapshot_date: document.getElementById("rec-date").value,
+        actual_balance: actual,
+        system_balance: systemBalance,
+        diff: diffVal,
+        note: document.getElementById("rec-note").value.trim() || null,
+        created_by: state.profile.id,
+      });
+      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+      const msg = Math.abs(diffVal) < 10000
+        ? "✓ Khớp hoàn toàn" + (diffVal !== 0 ? ` (lệch nhẹ ${fmtVND(diffVal)})` : "")
+        : `⚠ Lệch ${fmtVND(diffVal)} ${diffVal > 0 ? "(dư ra)" : "(thiếu đi)"}`;
+      toast(msg, Math.abs(diffVal) < 10000 ? "ok" : "warn");
+      closeModal(); bizFinance();
+    };
+  };
 
   // ========== NHẬP GIAO DỊCH TAY ==========
   document.getElementById("fin-new").onclick = () => {
@@ -4517,10 +4578,18 @@ function openExplainModal(tx, items, projects, leaders) {
     </div>
     <div class="field"><label>Loại giao dịch *</label>
       <select id="ex-cat">
-        <option value="supplies">🔧 Mua vật tư (sẽ tự nhập kho)</option>
-        <option value="bonus">🎁 Thưởng nhân viên</option>
-        <option value="salary">💰 Trả lương</option>
-        <option value="other">📎 Chi khác</option>
+        <optgroup label="💸 Chi tiền (ra)">
+          <option value="supplies">🔧 Mua vật tư (sẽ tự nhập kho)</option>
+          <option value="bonus">🎁 Thưởng nhân viên</option>
+          <option value="salary">💰 Trả lương</option>
+          <option value="allowance">🧾 Phụ cấp (đi lại / ăn uống / giao hàng)</option>
+          <option value="advance_out">📤 Chi hộ khách (từ tiền tạm ứng)</option>
+          <option value="other">📎 Chi khác</option>
+        </optgroup>
+        <optgroup label="💰 Thu tiền (vào)">
+          <option value="income_project">🏫 Thu dự án (Full / Tạm ứng)</option>
+          <option value="income_advance_in">📥 Khách chuyển tạm ứng để chi hộ</option>
+        </optgroup>
       </select>
     </div>
     <div id="ex-dyn"></div>
@@ -4565,6 +4634,46 @@ function openExplainModal(tx, items, projects, leaders) {
       dynEl.innerHTML = `
         <div class="field"><label>Nhân viên nhận *</label>
           <select id="ex-emp"><option value="">— Chọn —</option>${leaders.map(l => `<option value="${esc(l.full_name)}">${esc(l.full_name)}</option>`).join("")}</select></div>`;
+    } else if (cat === "allowance") {
+      dynEl.innerHTML = `
+        <div class="field"><label>Loại phụ cấp *</label>
+          <select id="ex-allowance-type">
+            <option value="travel">🏍 Đi lại (xăng xe, taxi)</option>
+            <option value="food">🍔 Ăn uống</option>
+            <option value="delivery">📦 Giao hàng / ship</option>
+            <option value="other">📎 Khác</option>
+          </select></div>
+        <div class="field"><label>Người nhận (tuỳ chọn)</label>
+          <select id="ex-emp"><option value="">— Phụ cấp chung —</option>${leaders.map(l => `<option value="${esc(l.full_name)}">${esc(l.full_name)}</option>`).join("")}</select></div>
+        <div class="field"><label>Gắn dự án (tuỳ chọn)</label>
+          <select id="ex-proj"><option value="">— Không gắn —</option>${projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div>`;
+    } else if (cat === "income_project") {
+      dynEl.innerHTML = `
+        <div style="background:#ecfdf5;padding:10px;border-radius:6px;margin-bottom:8px;border-left:3px solid #10b981;font-size:13px">
+          💡 Tiền này sẽ TỰ ĐỘNG được cộng vào <b>Thu của dự án</b> đã chọn.
+        </div>
+        <div class="field"><label>Dự án nhận tiền *</label>
+          <select id="ex-proj"><option value="">— Chọn dự án —</option>${projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div>
+        <div class="field"><label>Loại thanh toán *</label>
+          <select id="ex-advance-type">
+            <option value="full">💯 Thanh toán ĐỦ (full)</option>
+            <option value="advance">⏳ Tạm ứng (một phần)</option>
+          </select></div>`;
+    } else if (cat === "income_advance_in") {
+      dynEl.innerHTML = `
+        <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:8px;border-left:3px solid #d97706;font-size:13px">
+          ⚠ Tiền này KHÔNG cộng vào Thu. Chỉ lưu để đối chiếu khi "Chi hộ khách" sau. VD: khách chuyển 7.500.000đ nhờ mua ESP32, mình sẽ chi 7.000.000đ mua và giữ 500k phí.
+        </div>
+        <div class="field"><label>Tên khách / người tạm ứng *</label>
+          <input id="ex-advance-payer" placeholder="VD: Thầy Minh - Trường Lê Hồng Phong"/></div>`;
+    } else if (cat === "advance_out") {
+      dynEl.innerHTML = `
+        <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:8px;border-left:3px solid #d97706;font-size:13px">
+          ⚠ Tiền này KHÔNG trừ lợi nhuận. Đây là chi hộ khách (tiền khách đã tạm ứng trước).
+        </div>
+        <div class="field"><label>Ghi chú rõ chi cho ai, mua gì *</label>
+          <input id="ex-advance-payer" placeholder="VD: Mua ESP32 cho thầy Minh"/></div>
+        <p class="help">Nhớ: nếu sau này dư tiền → phải "Chi hộ" lần nữa (trả lại khách) hoặc ghi chú rõ.</p>`;
     } else {
       dynEl.innerHTML = `<p class="help" style="color:var(--amber)">⚠ "Chi khác" sẽ được đánh dấu để review sau. Nhớ ghi chú rõ lý do.</p>`;
     }
@@ -4576,6 +4685,8 @@ function openExplainModal(tx, items, projects, leaders) {
     const cat = document.getElementById("ex-cat").value;
     const note = document.getElementById("ex-note").value.trim();
     let supplies_items = null, linked_project_id = null, linked_employee_name = null;
+    let advance_type = null, allowance_type = null, customNote = note;
+
     if (cat === "supplies") {
       linked_project_id = document.getElementById("ex-proj").value || null;
       const rows = Array.from(document.querySelectorAll("#ex-items > div"));
@@ -4588,15 +4699,32 @@ function openExplainModal(tx, items, projects, leaders) {
     } else if (cat === "bonus" || cat === "salary") {
       linked_employee_name = document.getElementById("ex-emp").value || null;
       if (!linked_employee_name) return toast("Chọn nhân viên", "err");
+    } else if (cat === "allowance") {
+      allowance_type = document.getElementById("ex-allowance-type").value;
+      linked_employee_name = document.getElementById("ex-emp").value || null;
+      linked_project_id = document.getElementById("ex-proj").value || null;
+    } else if (cat === "income_project") {
+      linked_project_id = document.getElementById("ex-proj").value || null;
+      advance_type = document.getElementById("ex-advance-type").value;
+      if (!linked_project_id) return toast("Chọn dự án nhận tiền", "err");
+    } else if (cat === "income_advance_in") {
+      customNote = document.getElementById("ex-advance-payer").value.trim() + (note ? " — " + note : "");
+      if (!document.getElementById("ex-advance-payer").value.trim()) return toast("Nhập tên khách/người tạm ứng", "err");
+    } else if (cat === "advance_out") {
+      customNote = document.getElementById("ex-advance-payer").value.trim() + (note ? " — " + note : "");
+      if (!document.getElementById("ex-advance-payer").value.trim()) return toast("Ghi chú chi cho ai/mua gì", "err");
     }
+
     e.target.disabled = true;
     const { error } = await sb.from("biz_explanations").insert({
       transaction_id: tx.id,
       category: cat,
-      note: note || null,
+      note: customNote || null,
       linked_project_id,
       linked_employee_name,
       supplies_items,
+      advance_type,
+      allowance_type,
       created_by: state.profile.id,
     });
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
