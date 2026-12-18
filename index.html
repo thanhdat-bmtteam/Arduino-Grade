@@ -4487,7 +4487,7 @@ async function bizFinance() {
     sb.from("biz_bank_transactions").select("*,biz_explanations(*)").order("tx_time", { ascending: false }).limit(100),
     sb.from("v_unexplained_fund").select("*").single(),
     sb.from("biz_price_items").select("id,name,unit,category,price").in("category", ["item", "service"]).order("category").order("name"),
-    sb.from("biz_projects").select("id,name").order("name"),
+    sb.from("biz_projects").select("id,name,customer_name").order("name"),
     sb.from("profiles").select("id,full_name,email").eq("role", "leader").order("full_name"),
   ]);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}. Có thể chưa chạy schema SQL — xem file 1-schema.sql.</div>`; return; }
@@ -4514,6 +4514,7 @@ async function bizFinance() {
       <td>${statusBadge(t)}</td>
       <td style="white-space:nowrap">
         ${t.status === "pending" ? `<button class="btn success sm" data-finex="${t.id}">Giải trình</button><button class="btn ghost sm" data-finig="${t.id}">Bỏ qua</button>` : ""}
+        ${t.status === "explained" && ex ? `<button class="btn secondary sm" data-finview="${t.id}">👁 Xem</button>` : ""}
       </td></tr>`;
   }).join("");
 
@@ -4650,6 +4651,114 @@ async function bizFinance() {
     if (!tx) return;
     openExplainModal(tx, items || [], projects || [], leaders || []);
   }, bcontent());
+
+  // ========== XEM LẠI GIẢI TRÌNH ==========
+  on("[data-finview]", "click", (e) => {
+    const txId = e.currentTarget.dataset.finview;
+    const tx = txs.find(t => t.id === txId);
+    if (!tx) return;
+    const ex = (tx.biz_explanations && tx.biz_explanations[0]) || null;
+    if (!ex) return toast("Không tìm thấy dữ liệu giải trình", "err");
+    openExplanationView(tx, ex, items || [], projects || [], leaders || []);
+  }, bcontent());
+}
+
+function openExplanationView(tx, ex, items, projects, leaders) {
+  const itemById = {}; items.forEach(i => itemById[i.id] = i);
+  const projById = {}; projects.forEach(p => projById[p.id] = p);
+  const catMap = {
+    supplies: { icon: "🔧", label: "Mua vật tư", color: "#ef4444", tag: "Chi" },
+    bonus: { icon: "🎁", label: "Thưởng nhân viên", color: "#ef4444", tag: "Chi" },
+    salary: { icon: "💰", label: "Trả lương", color: "#ef4444", tag: "Chi" },
+    allowance: { icon: "🧾", label: "Phụ cấp", color: "#ef4444", tag: "Chi" },
+    other: { icon: "📎", label: "Chi khác", color: "#ef4444", tag: "Chi" },
+    profit_withdrawal: { icon: "🏦", label: "Rút lợi nhuận", color: "#2553d6", tag: "Rút LN" },
+    advance_out: { icon: "📤", label: "Chi hộ khách", color: "#d97706", tag: "Chi hộ" },
+    income_project: { icon: "🏫", label: "Thu dự án", color: "#10b981", tag: "Thu" },
+    income_advance_in: { icon: "📥", label: "Khách tạm ứng", color: "#d97706", tag: "Tạm ứng" },
+  };
+  const info = catMap[ex.category] || { icon: "❓", label: ex.category, color: "#666", tag: "—" };
+  const allowanceMap = { travel: "🏍 Đi lại (xăng xe, taxi)", food: "🍔 Ăn uống", delivery: "📦 Giao hàng / ship", other: "📎 Khác" };
+
+  let detailHTML = "";
+
+  if (ex.category === "supplies" && ex.supplies_items && ex.supplies_items.length) {
+    const rows = ex.supplies_items.map((si, i) => {
+      const pi = itemById[si.item_id] || { name: "(đã xoá)", unit: "", category: "" };
+      const catBadge = pi.category === "service" ? '<span class="badge amber">⚙ Gia công</span>' : '<span class="badge blue">🔧 Linh kiện</span>';
+      return `<tr>
+        <td>${i + 1}</td>
+        <td>${esc(pi.name)} ${catBadge}</td>
+        <td style="text-align:right">${si.qty}</td>
+        <td style="text-align:right">${esc(pi.unit || "")}</td>
+        <td style="text-align:right">${fmtVND(si.unit_cost)}</td>
+        <td style="text-align:right"><b>${fmtVND(si.qty * si.unit_cost)}</b></td>
+      </tr>`;
+    }).join("");
+    const total = ex.supplies_items.reduce((s, it) => s + it.qty * it.unit_cost, 0);
+    detailHTML += `<div class="field"><label>📦 Danh sách mặt hàng</label>
+      <div class="table-wrap" style="margin:0"><table>
+        <thead><tr><th>#</th><th>Tên</th><th style="text-align:right">SL</th><th style="text-align:right">ĐVT</th><th style="text-align:right">Đơn giá</th><th style="text-align:right">Thành tiền</th></tr></thead>
+        <tbody>${rows}</tbody>
+        <tfoot><tr><td colspan="5" style="text-align:right"><b>Tổng</b></td><td style="text-align:right"><b>${fmtVND(total)}</b></td></tr></tfoot>
+      </table></div>
+      ${total !== Number(tx.amount) ? `<p class="help" style="color:var(--amber)">⚠ Tổng mặt hàng (${fmtVND(total)}) khác số tiền giao dịch (${fmtVND(tx.amount)})</p>` : ""}
+    </div>`;
+  }
+
+  if (ex.linked_project_id) {
+    const proj = projById[ex.linked_project_id];
+    detailHTML += `<div class="field"><label>🏫 Dự án</label>
+      <div style="padding:8px 10px;background:#f3f4f6;border-radius:6px">${proj ? esc(proj.name) : "(dự án đã xoá)"}</div></div>`;
+  }
+
+  if (ex.linked_employee_name) {
+    detailHTML += `<div class="field"><label>👤 Nhân viên</label>
+      <div style="padding:8px 10px;background:#f3f4f6;border-radius:6px">${esc(ex.linked_employee_name)}</div></div>`;
+  }
+
+  if (ex.allowance_type) {
+    detailHTML += `<div class="field"><label>🧾 Loại phụ cấp</label>
+      <div style="padding:8px 10px;background:#f3f4f6;border-radius:6px">${allowanceMap[ex.allowance_type] || ex.allowance_type}</div></div>`;
+  }
+
+  if (ex.advance_type) {
+    const advLabel = ex.advance_type === "advance" ? "⏳ Tạm ứng (một phần)" : "💯 Thanh toán ĐỦ (full)";
+    detailHTML += `<div class="field"><label>💳 Loại thanh toán</label>
+      <div style="padding:8px 10px;background:#f3f4f6;border-radius:6px">${advLabel}</div></div>`;
+  }
+
+  if (ex.note) {
+    detailHTML += `<div class="field"><label>📝 Ghi chú</label>
+      <div style="padding:8px 10px;background:#f3f4f6;border-radius:6px;white-space:pre-wrap">${esc(ex.note)}</div></div>`;
+  }
+
+  showModal(`👁 Chi tiết giải trình ${fmtVND(tx.amount)}`, `
+    <div style="background:#f3f4f6;padding:10px;border-radius:6px;margin-bottom:12px">
+      <div class="meta">Giao dịch gốc:</div>
+      <b>${fmtVND(tx.amount)}</b> · ${fmtDT(tx.tx_time)}<br>
+      <span class="meta">${esc(tx.description || "(không có mô tả)")}</span>
+    </div>
+    <div style="padding:10px;border-radius:6px;margin-bottom:12px;border-left:4px solid ${info.color};background:${info.color}15">
+      <div style="font-size:16px"><b>${info.icon} ${info.label}</b> <span class="badge" style="background:${info.color};color:white">${info.tag}</span></div>
+      <div class="meta" style="margin-top:4px">Giải trình lúc ${fmtDT(ex.created_at)}</div>
+    </div>
+    ${detailHTML}
+  `, `
+    <button class="btn danger" id="ex-del">🗑 Xoá giải trình (để làm lại)</button>
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
+  `, "wide");
+
+  document.getElementById("ex-del").onclick = async () => {
+    if (!confirm("Xoá giải trình này? Giao dịch sẽ quay về 'Chờ giải trình' và bạn có thể giải trình lại.\n\n⚠ CẢNH BÁO: Các bản ghi tự tạo (hoá đơn dự án, nhập kho, thu dự án, v.v.) sẽ KHÔNG tự xoá — bạn cần xoá tay nếu muốn làm lại sạch.")) return;
+    // Xoá explanation + reset tx status
+    const { error: e1 } = await sb.from("biz_explanations").delete().eq("id", ex.id);
+    if (e1) return toast("Lỗi xoá giải trình: " + e1.message, "err");
+    const { error: e2 } = await sb.from("biz_bank_transactions").update({ status: "pending", explained_at: null }).eq("id", tx.id);
+    if (e2) return toast("Lỗi reset trạng thái: " + e2.message, "err");
+    toast("Đã xoá giải trình. Giao dịch quay về 'Chờ giải trình'.", "ok");
+    closeModal(); bizFinance();
+  };
 }
 
 function openExplainModal(tx, items, projects, leaders) {
@@ -4844,18 +4953,38 @@ function openExplainModal(tx, items, projects, leaders) {
       created_by: state.profile.id,
     });
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-    // Nếu là supplies → tự tạo thêm khoản chi trong biz_expenses để khớp báo cáo
-    if (cat === "supplies" && linked_project_id) {
-      await sb.from("biz_expenses").insert({
-        project_id: linked_project_id,
-        amount: Number(tx.amount),
-        note: "Mua vật tư (từ giải trình)",
-        employee_name: state.profile.full_name || "",
-        expense_date: tx.tx_time.slice(0, 10),
-        paid: true,
+    // Nếu là supplies có gắn dự án → tự tạo HOÁ ĐƠN (biz_invoices) cho dự án
+    // KHÔNG tạo biz_expenses (không phải chi nhân công)
+    if (cat === "supplies" && linked_project_id && supplies_items && supplies_items.length) {
+      const itemById = {}; items.forEach(i => itemById[i.id] = i);
+      const proj = projects.find(p => p.id === linked_project_id);
+      const invItems = supplies_items.map(si => {
+        const pi = itemById[si.item_id] || {};
+        return {
+          name: pi.name || "(không tên)",
+          unit: pi.unit || "",
+          qty: si.qty,
+          price: si.unit_cost,
+          amount: si.qty * si.unit_cost,
+        };
       });
+      const invTotal = invItems.reduce((s, it) => s + (it.amount || 0), 0);
+      const invPayload = {
+        customer: (proj && proj.customer_name) || "",
+        project_name: (proj && proj.name) || "",
+        invoice_date: tx.tx_time.slice(0, 10),
+        kind: "goc",
+        markup: 0,
+        items: invItems,
+        total: invTotal,
+        note: "Hoá đơn tự tạo từ giải trình bank" + (note ? " — " + note : ""),
+        created_by: state.profile.id,
+        updated_at: new Date().toISOString(),
+      };
+      const { error: ivErr } = await sb.from("biz_invoices").insert(invPayload);
+      if (ivErr) toast("Giải trình OK nhưng tạo HĐ lỗi: " + ivErr.message, "err");
     }
-    toast("Đã giải trình. Trigger tự nhập kho + đổi trạng thái.", "ok");
+    toast("Đã giải trình. Tự tạo HĐ dự án + nhập kho (nếu linh kiện).", "ok");
     closeModal(); bizFinance();
   };
 }
