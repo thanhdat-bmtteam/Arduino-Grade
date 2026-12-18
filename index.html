@@ -4514,7 +4514,7 @@ async function bizFinance() {
       <td>${statusBadge(t)}</td>
       <td style="white-space:nowrap">
         ${t.status === "pending" ? `<button class="btn success sm" data-finex="${t.id}">Giải trình</button><button class="btn ghost sm" data-finig="${t.id}">Bỏ qua</button>` : ""}
-        ${t.status === "explained" && ex ? `<button class="btn secondary sm" data-finview="${t.id}">👁 Xem</button>` : ""}
+        ${t.status === "explained" ? `<button class="btn secondary sm" data-finview="${t.id}">👁 Xem</button>` : ""}
       </td></tr>`;
   }).join("");
 
@@ -4653,12 +4653,17 @@ async function bizFinance() {
   }, bcontent());
 
   // ========== XEM LẠI GIẢI TRÌNH ==========
-  on("[data-finview]", "click", (e) => {
+  on("[data-finview]", "click", async (e) => {
     const txId = e.currentTarget.dataset.finview;
     const tx = txs.find(t => t.id === txId);
     if (!tx) return;
-    const ex = (tx.biz_explanations && tx.biz_explanations[0]) || null;
-    if (!ex) return toast("Không tìm thấy dữ liệu giải trình", "err");
+    let ex = (tx.biz_explanations && tx.biz_explanations[0]) || null;
+    // Fallback: nếu join không có thì query trực tiếp
+    if (!ex) {
+      const { data } = await sb.from("biz_explanations").select("*").eq("transaction_id", txId).maybeSingle();
+      ex = data;
+    }
+    if (!ex) return toast("Không tìm thấy dữ liệu giải trình trong bảng biz_explanations", "err");
     openExplanationView(tx, ex, items || [], projects || [], leaders || []);
   }, bcontent());
 }
