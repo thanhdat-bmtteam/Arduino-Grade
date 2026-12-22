@@ -514,12 +514,13 @@ function bizHome() {
   if (r === "admin") tabs.push(["stockreq", "Xuất kho"]);
   if (r === "admin") tabs.push(["notify", "Thông báo"]);
   if (r === "admin") tabs.push(["attendance", "Chấm công"]);
+  if (r === "admin") tabs.push(["reports", "📊 Báo cáo"]);
   setContent(`
     <div class="section-title"><h2>Quản lý</h2></div>
     <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}${k === "finance" ? ' <span id="finance-badge"></span>' : ""}${k === "stockreq" ? ' <span id="stockreq-badge"></span>' : ""}</button>`).join("")}</div>
     <div id="bcontent">${loadingHTML()}</div>`);
   on("[data-btab]", "click", (e) => go("biz-home", { btab: e.currentTarget.dataset.btab }), content());
-  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, stockreq: adminStockRequests, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
+  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, stockreq: adminStockRequests, notify: bizNotify, attendance: bizAttendance, reports: bizReports }[tab] || bizInvoices)();
   if (r === "admin") (async () => {
     const { count } = await sb.from("biz_tasks").select("id", { count: "exact", head: true }).eq("status", "review");
     const el = document.getElementById("notify-badge");
@@ -3427,6 +3428,455 @@ async function openProjectStatsModal() {
   render("all");
 }
 
+/* ============================================================
+   SẢN PHẨM + THÀNH TÍCH THI
+   ============================================================ */
+
+// Hằng số chung
+const LEVEL_LABELS = {
+  phuong: "🏘 Phường",
+  truong: "🏫 Trường",
+  tp: "🏙 Thành phố",
+  khu_vuc: "🌐 Khu vực",
+  quoc_gia: "🇻🇳 Quốc gia",
+  khac: "📎 Khác",
+};
+const LEVEL_ORDER = ["phuong", "truong", "tp", "khu_vuc", "quoc_gia", "khac"];
+// Danh sách giải gợi ý (user vẫn có thể nhập tay)
+const AWARD_SUGGESTIONS = [
+  "Giải Nhất", "Giải Nhì", "Giải Ba", "Giải Tư", "Khuyến khích",
+  "Tham gia",
+  "Top 32", "Top 16", "Top 10", "Top 8", "Top 5",
+  "Vào Chung kết", "Vào Bán kết", "Vào Vòng Phỏng vấn",
+];
+// Mức độ xếp hạng giải (dùng cho báo cáo thống kê)
+const AWARD_RANK = (a) => {
+  if (!a) return 0;
+  const s = a.toLowerCase();
+  if (s.includes("nhất")) return 5;
+  if (s.includes("nhì")) return 4;
+  if (s.includes("ba")) return 3;
+  if (s.includes("tư")) return 2;
+  if (s.includes("khuyến khích")) return 1;
+  return 0; // Tham gia / Top / Vòng
+};
+
+async function loadCompetitions() {
+  const { data } = await sb.from("biz_settings").select("value").eq("key", "competitions").maybeSingle();
+  return ((data && data.value && data.value.list) || []);
+}
+
+/* ---------- Modal SẢN PHẨM & THÀNH TÍCH của dự án ---------- */
+async function openProductsModal(project) {
+  showModal(`🤖 Sản phẩm — ${esc(project.name)}`, loadingHTML(),
+    `<button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>`, "lg");
+  const body = modalRoot().querySelector(".modal-body");
+  const [{ data: products }, competitions] = await Promise.all([
+    sb.from("biz_products").select("*,biz_competition_results(*)").eq("project_id", project.id).order("created_at"),
+    loadCompetitions(),
+  ]);
+  const compByKey = {}; competitions.forEach(c => compByKey[c.key] = c);
+
+  const renderResults = (results, productId) => {
+    if (!results || !results.length) return `<div class="meta" style="padding:6px 0">Chưa có kết quả thi. Bấm "+ Thêm kết quả" ở trên.</div>`;
+    // Group theo năm → cuộc thi → cấp
+    const sorted = [...results].sort((a, b) => (b.year - a.year) || a.competition_key.localeCompare(b.competition_key));
+    return `<div class="table-wrap" style="margin:0"><table style="font-size:13px">
+      <thead><tr><th>Năm</th><th>Cuộc thi</th><th>Cấp</th><th>Vòng</th><th>Kết quả</th><th></th></tr></thead>
+      <tbody>${sorted.map(r => {
+        const comp = compByKey[r.competition_key];
+        const compName = comp ? (comp.short || comp.name) : (r.competition_name || r.competition_key);
+        return `<tr>
+          <td>${r.year}</td>
+          <td title="${esc(r.competition_name || compName)}">${esc(compName)}</td>
+          <td>${LEVEL_LABELS[r.level] || r.level}</td>
+          <td>${esc(r.round || "")}</td>
+          <td><b>${esc(r.award || "")}</b>${r.note ? `<div class="meta">${esc(r.note)}</div>` : ""}</td>
+          <td style="white-space:nowrap">
+            <button class="btn ghost sm" data-cred="${r.id}" data-pid="${productId}">✎</button>
+            <button class="btn danger sm" data-crdel="${r.id}">✕</button>
+          </td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>`;
+  };
+
+  const renderProducts = (products) => {
+    if (!products || !products.length) {
+      return `<div class="empty"><div class="em">🤖</div><p>Dự án chưa có sản phẩm nào. Bấm "+ Thêm sản phẩm" để bắt đầu.</p></div>`;
+    }
+    return products.map((p) => {
+      const results = p.biz_competition_results || [];
+      const nAwards = results.filter(r => AWARD_RANK(r.award) > 0).length;
+      return `<div class="card" style="margin:0 0 10px;padding:10px">
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+          <div style="min-width:0;flex:1">
+            <b style="font-size:15px">🤖 ${esc(p.name)}</b>
+            ${nAwards > 0 ? ` <span class="badge green">🏆 ${nAwards} giải</span>` : ""}
+            ${p.note ? `<div class="meta">${esc(p.note)}</div>` : ""}
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="btn success sm" data-crnew="${p.id}" data-pname="${esc(p.name)}">+ Thêm kết quả</button>
+            <button class="btn ghost sm" data-pred="${p.id}">✎ Sửa tên</button>
+            <button class="btn danger sm" data-prdel="${p.id}" data-pname="${esc(p.name)}">✕ Xoá SP</button>
+          </div>
+        </div>
+        <div style="margin-top:8px">${renderResults(results, p.id)}</div>
+      </div>`;
+    }).join("");
+  };
+
+  const refresh = async () => {
+    const { data: newProducts } = await sb.from("biz_products").select("*,biz_competition_results(*)").eq("project_id", project.id).order("created_at");
+    draw(newProducts || []);
+  };
+
+  const draw = (productsList) => {
+    body.innerHTML = `
+      <div class="pill-row" style="margin-bottom:10px">
+        <button class="btn" id="pr-new">+ Thêm sản phẩm</button>
+        <button class="btn secondary" id="pr-config">⚙ Cấu hình cuộc thi</button>
+      </div>
+      <p class="meta" style="margin:0 0 10px">Mỗi sản phẩm có thể tham dự nhiều cuộc thi khác nhau trong năm. Thành tích của tất cả sản phẩm sẽ tổng hợp trong tab <b>📊 Báo cáo</b>.</p>
+      ${renderProducts(productsList)}
+    `;
+    document.getElementById("pr-new").onclick = async () => {
+      const name = prompt("Tên sản phẩm (VD: Xe robot đội A, Hệ thống tưới tự động...):");
+      if (!name || !name.trim()) return;
+      const { error } = await sb.from("biz_products").insert({ project_id: project.id, name: name.trim(), created_by: state.profile.id });
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast("Đã thêm sản phẩm", "ok"); refresh();
+    };
+    document.getElementById("pr-config").onclick = () => openCompetitionsConfigModal(() => refresh());
+    body.querySelectorAll("[data-pred]").forEach(btn => btn.onclick = async () => {
+      const id = btn.dataset.pred;
+      const prod = productsList.find(p => p.id === id);
+      const newName = prompt("Tên sản phẩm mới:", prod.name);
+      if (!newName || !newName.trim() || newName === prod.name) return;
+      const { error } = await sb.from("biz_products").update({ name: newName.trim() }).eq("id", id);
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast("Đã cập nhật", "ok"); refresh();
+    });
+    body.querySelectorAll("[data-prdel]").forEach(btn => btn.onclick = async () => {
+      if (!confirm(`Xoá sản phẩm "${btn.dataset.pname}" và TẤT CẢ kết quả thi của nó?`)) return;
+      const { error } = await sb.from("biz_products").delete().eq("id", btn.dataset.prdel);
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast("Đã xoá", "ok"); refresh();
+    });
+    body.querySelectorAll("[data-crnew]").forEach(btn => btn.onclick = () => {
+      openCompResultModal(btn.dataset.crnew, btn.dataset.pname, competitions, null, () => refresh());
+    });
+    body.querySelectorAll("[data-cred]").forEach(btn => btn.onclick = async () => {
+      const resId = btn.dataset.cred;
+      const prod = productsList.find(p => p.id === btn.dataset.pid);
+      const ex = (prod.biz_competition_results || []).find(r => r.id === resId);
+      openCompResultModal(prod.id, prod.name, competitions, ex, () => refresh());
+    });
+    body.querySelectorAll("[data-crdel]").forEach(btn => btn.onclick = async () => {
+      if (!confirm("Xoá kết quả thi này?")) return;
+      const { error } = await sb.from("biz_competition_results").delete().eq("id", btn.dataset.crdel);
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast("Đã xoá", "ok"); refresh();
+    });
+  };
+
+  draw(products || []);
+}
+
+/* ---------- Modal thêm/sửa 1 KẾT QUẢ THI ---------- */
+function openCompResultModal(productId, productName, competitions, ex, onDone) {
+  ex = ex || {};
+  const curYear = new Date().getFullYear();
+  const compOptions = competitions.map(c => `<option value="${c.key}" ${ex.competition_key === c.key ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  showModal(`${ex.id ? "Sửa" : "Thêm"} kết quả thi — ${esc(productName)}`, `
+    <div class="field"><label>Cuộc thi *</label>
+      <select id="cr-comp">
+        <option value="">— Chọn cuộc thi —</option>
+        ${compOptions}
+        <option value="__custom" ${ex.competition_key && !competitions.find(c => c.key === ex.competition_key) ? "selected" : ""}>✎ Nhập cuộc thi mới (không có trong danh sách)</option>
+      </select></div>
+    <div class="field" id="cr-custom-wrap" style="display:none"><label>Tên cuộc thi tự nhập *</label>
+      <input id="cr-custom-name" value="${esc(ex.competition_name || '')}" placeholder="Tên đầy đủ cuộc thi"/></div>
+    <div class="field"><label>Cấp *</label>
+      <select id="cr-level"><option value="">— Chọn cấp —</option></select></div>
+    <div class="row" style="gap:8px">
+      <div class="field" style="flex:1"><label>Năm</label>
+        <input id="cr-year" type="number" value="${ex.year || curYear}" min="2020" max="2100"/></div>
+      <div class="field" style="flex:2"><label>Vòng (tuỳ chọn)</label>
+        <input id="cr-round" value="${esc(ex.round || '')}" placeholder="VD: Vòng loại, Top 16, Chung kết..."/></div>
+    </div>
+    <div class="field"><label>Kết quả *</label>
+      <input id="cr-award" list="award-sugg" value="${esc(ex.award || '')}" placeholder="VD: Giải Nhất, Tham gia, Top 10..."/>
+      <datalist id="award-sugg">${AWARD_SUGGESTIONS.map(a => `<option value="${esc(a)}">`).join("")}</datalist>
+      <div class="help">Có thể chọn từ gợi ý hoặc tự nhập.</div></div>
+    <div class="field"><label>Ghi chú (tuỳ chọn)</label>
+      <input id="cr-note" value="${esc(ex.note || '')}" placeholder="VD: Đội A, số báo danh 15..."/></div>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button>
+    <button class="btn" id="cr-save">${ex.id ? "Cập nhật" : "Thêm"}</button>
+  `, "lg");
+
+  const compSel = document.getElementById("cr-comp");
+  const levelSel = document.getElementById("cr-level");
+  const customWrap = document.getElementById("cr-custom-wrap");
+  const rebuildLevels = () => {
+    const key = compSel.value;
+    customWrap.style.display = key === "__custom" ? "" : "none";
+    let availLevels = LEVEL_ORDER; // default: all
+    if (key && key !== "__custom") {
+      const comp = competitions.find(c => c.key === key);
+      if (comp && comp.levels && comp.levels.length) availLevels = comp.levels;
+    }
+    levelSel.innerHTML = `<option value="">— Chọn cấp —</option>` +
+      availLevels.map(lv => `<option value="${lv}" ${ex.level === lv ? "selected" : ""}>${LEVEL_LABELS[lv]}</option>`).join("");
+  };
+  compSel.onchange = rebuildLevels;
+  rebuildLevels();
+
+  document.getElementById("cr-save").onclick = async (e) => {
+    const compKey = compSel.value;
+    if (!compKey) return toast("Chọn cuộc thi", "err");
+    const level = levelSel.value;
+    if (!level) return toast("Chọn cấp", "err");
+    const award = document.getElementById("cr-award").value.trim();
+    if (!award) return toast("Nhập kết quả", "err");
+    let finalKey = compKey, finalName = null;
+    if (compKey === "__custom") {
+      const customName = document.getElementById("cr-custom-name").value.trim();
+      if (!customName) return toast("Nhập tên cuộc thi tự nhập", "err");
+      finalKey = "custom_" + customName.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 30);
+      finalName = customName;
+    } else {
+      const c = competitions.find(c => c.key === compKey);
+      finalName = c ? c.name : compKey;
+    }
+    const payload = {
+      product_id: productId,
+      competition_key: finalKey,
+      competition_name: finalName,
+      level,
+      round: document.getElementById("cr-round").value.trim() || null,
+      award,
+      year: Number(document.getElementById("cr-year").value) || curYear,
+      note: document.getElementById("cr-note").value.trim() || null,
+      updated_at: new Date().toISOString(),
+    };
+    if (!ex.id) payload.created_by = state.profile.id;
+    e.target.disabled = true;
+    const res = ex.id
+      ? await sb.from("biz_competition_results").update(payload).eq("id", ex.id)
+      : await sb.from("biz_competition_results").insert(payload);
+    if (res.error) { toast("Lỗi: " + res.error.message, "err"); e.target.disabled = false; return; }
+    toast(ex.id ? "Đã cập nhật" : "Đã thêm", "ok");
+    closeModal(); onDone && onDone();
+  };
+}
+
+/* ---------- Modal cấu hình danh sách CUỘC THI ---------- */
+async function openCompetitionsConfigModal(onDone) {
+  const list = await loadCompetitions();
+  const render = () => {
+    const rows = list.map((c, i) => `<tr>
+      <td><input class="cc-name" data-i="${i}" value="${esc(c.name)}" style="width:100%"/></td>
+      <td><input class="cc-short" data-i="${i}" value="${esc(c.short || '')}" placeholder="Tên ngắn" style="width:120px"/></td>
+      <td>${LEVEL_ORDER.map(lv => `<label style="display:inline-block;margin-right:6px;font-size:12px"><input type="checkbox" class="cc-lv" data-i="${i}" data-lv="${lv}" ${(c.levels || []).includes(lv) ? "checked" : ""}/> ${LEVEL_LABELS[lv]}</label>`).join("")}</td>
+      <td><button class="btn danger sm cc-del" data-i="${i}">✕</button></td>
+    </tr>`).join("");
+    return `
+      <div class="pill-row" style="margin-bottom:8px">
+        <button class="btn sm" id="cc-add">+ Thêm cuộc thi</button>
+      </div>
+      <p class="meta" style="margin:0 0 8px">Chỉnh sửa / xoá / thêm cuộc thi. Mỗi cuộc thi có các cấp có thể tổ chức (tick vào).</p>
+      <div class="table-wrap"><table style="font-size:13px">
+        <thead><tr><th>Tên cuộc thi</th><th>Tên ngắn</th><th>Cấp có thể có</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="4" class="empty">Chưa có cuộc thi.</td></tr>`}</tbody>
+      </table></div>`;
+  };
+  showModal("⚙ Cấu hình cuộc thi", render(), `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button>
+    <button class="btn" id="cc-save">💾 Lưu</button>
+  `, "lg");
+  const body = modalRoot().querySelector(".modal-body");
+  const bind = () => {
+    body.querySelectorAll(".cc-del").forEach(btn => btn.onclick = () => {
+      const i = Number(btn.dataset.i);
+      if (!confirm(`Xoá cuộc thi "${list[i].name}"?`)) return;
+      list.splice(i, 1);
+      body.innerHTML = render(); bind();
+    });
+    const addBtn = body.querySelector("#cc-add");
+    if (addBtn) addBtn.onclick = () => {
+      const name = prompt("Tên cuộc thi mới:");
+      if (!name || !name.trim()) return;
+      list.push({
+        key: name.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 40) + "_" + Date.now().toString(36).slice(-4),
+        name: name.trim(),
+        short: name.trim().slice(0, 30),
+        levels: ["truong", "tp"]
+      });
+      body.innerHTML = render(); bind();
+    };
+  };
+  bind();
+  document.getElementById("cc-save").onclick = async (e) => {
+    // Gom dữ liệu từ các input
+    body.querySelectorAll(".cc-name").forEach(inp => { list[Number(inp.dataset.i)].name = inp.value.trim(); });
+    body.querySelectorAll(".cc-short").forEach(inp => { list[Number(inp.dataset.i)].short = inp.value.trim(); });
+    list.forEach(c => c.levels = []);
+    body.querySelectorAll(".cc-lv:checked").forEach(cb => {
+      list[Number(cb.dataset.i)].levels.push(cb.dataset.lv);
+    });
+    e.target.disabled = true;
+    const { error } = await sb.from("biz_settings").upsert({ key: "competitions", value: { list } }, { onConflict: "key" });
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    toast("Đã lưu cấu hình cuộc thi", "ok"); closeModal(); onDone && onDone();
+  };
+}
+
+/* ============================================================
+   TAB BÁO CÁO: Thành tích dự án theo cuộc thi × cấp × giải
+   ============================================================ */
+async function bizReports() {
+  bcontent().innerHTML = loadingHTML();
+  const curY = new Date().getFullYear();
+  const year = Number(state.params.rpt_year) || curY;
+
+  const [{ data: results }, { data: products }, { data: projects }, competitions] = await Promise.all([
+    sb.from("biz_competition_results").select("*").eq("year", year),
+    sb.from("biz_products").select("id,name,project_id"),
+    sb.from("biz_projects").select("id,name"),
+    loadCompetitions(),
+  ]);
+
+  const compByKey = {}; competitions.forEach(c => compByKey[c.key] = c);
+  const prodById = {}; (products || []).forEach(p => prodById[p.id] = p);
+  const projById = {}; (projects || []).forEach(p => projById[p.id] = p);
+
+  // Các năm có data
+  const { data: allYears } = await sb.from("biz_competition_results").select("year");
+  const yearsSet = new Set((allYears || []).map(r => r.year));
+  yearsSet.add(curY);
+  const yearsList = [...yearsSet].sort((a, b) => b - a);
+
+  // Gom theo: competition_key → level → award → count
+  const stats = {};  // { compKey: { level: { award: [results] } } }
+  (results || []).forEach(r => {
+    if (!stats[r.competition_key]) stats[r.competition_key] = { _name: r.competition_name || compByKey[r.competition_key]?.name || r.competition_key };
+    const byLv = stats[r.competition_key];
+    if (!byLv[r.level]) byLv[r.level] = {};
+    const byAw = byLv[r.level];
+    if (!byAw[r.award]) byAw[r.award] = [];
+    byAw[r.award].push(r);
+  });
+
+  const totalResults = (results || []).length;
+  const totalAwards = (results || []).filter(r => AWARD_RANK(r.award) > 0).length;
+  const totalProducts = new Set((results || []).map(r => r.product_id)).size;
+  const totalProjects = new Set((results || []).map(r => prodById[r.product_id]?.project_id).filter(Boolean)).size;
+
+  // Sắp xếp giải theo rank cao → thấp
+  const sortAwards = (awards) => Object.keys(awards).sort((a, b) => AWARD_RANK(b) - AWARD_RANK(a) || a.localeCompare(b));
+
+  const compSections = Object.keys(stats).sort().map(compKey => {
+    const comp = stats[compKey];
+    const compName = comp._name;
+    const compResults = (results || []).filter(r => r.competition_key === compKey);
+    const compAwards = compResults.filter(r => AWARD_RANK(r.award) > 0).length;
+    const compProducts = new Set(compResults.map(r => r.product_id)).size;
+
+    const levelBlocks = LEVEL_ORDER.filter(lv => comp[lv]).map(lv => {
+      const byAw = comp[lv];
+      const nSP = new Set(Object.values(byAw).flat().map(r => r.product_id)).size;
+      const awardRows = sortAwards(byAw).map(aw => {
+        const items = byAw[aw];
+        const rank = AWARD_RANK(aw);
+        const iconMap = { 5: "🥇", 4: "🥈", 3: "🥉", 2: "🏅", 1: "🎖" };
+        const icon = iconMap[rank] || (rank === 0 ? "📋" : "");
+        const detail = items.map(r => {
+          const prod = prodById[r.product_id];
+          const proj = prod ? projById[prod.project_id] : null;
+          return `<li>${esc(prod ? prod.name : "(?)")}${proj ? ` <span class="meta">— ${esc(proj.name)}</span>` : ""}${r.round ? ` <span class="meta">[${esc(r.round)}]</span>` : ""}${r.note ? ` <span class="meta">(${esc(r.note)})</span>` : ""}</li>`;
+        }).join("");
+        return `<tr>
+          <td style="white-space:nowrap"><b>${icon} ${esc(aw)}</b></td>
+          <td style="text-align:center"><b>${items.length}</b></td>
+          <td><ul style="margin:0;padding-left:16px;font-size:12px">${detail}</ul></td>
+        </tr>`;
+      }).join("");
+      return `<div style="margin:8px 0 12px 12px;padding:8px;background:#f9fafb;border-left:3px solid #2563eb;border-radius:4px">
+        <div style="font-weight:600;font-size:14px;margin-bottom:6px">${LEVEL_LABELS[lv]} <span class="meta">— ${nSP} sản phẩm tham dự</span></div>
+        <table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Giải</th><th style="text-align:center;width:50px">SL</th><th style="text-align:left">Sản phẩm</th></tr></thead>
+          <tbody>${awardRows}</tbody></table>
+      </div>`;
+    }).join("");
+
+    return `<div style="margin-bottom:16px;border:1px solid #e5e7eb;border-radius:8px;padding:10px">
+      <h3 style="margin:0 0 4px;font-size:15px;color:#1f2937">🏆 ${esc(compName)}</h3>
+      <div class="meta" style="font-size:12px;margin-bottom:6px">${compProducts} sản phẩm tham dự · ${compAwards} giải</div>
+      ${levelBlocks}
+    </div>`;
+  }).join("") || `<div class="empty"><div class="em">📊</div><p>Chưa có kết quả thi nào cho năm ${year}. Vào tab Dự án → mở 1 dự án → "🤖 Sản phẩm & Thành tích" để nhập.</p></div>`;
+
+  bcontent().innerHTML = `
+    <div class="pill-row" style="margin-bottom:12px">
+      <select id="rpt-year" style="max-width:160px">
+        ${yearsList.map(y => `<option value="${y}" ${y === year ? "selected" : ""}>Năm ${y}</option>`).join("")}
+      </select>
+      <button class="btn secondary" id="rpt-config">⚙ Cấu hình cuộc thi</button>
+      <button class="btn success" id="rpt-export">📸 Xuất ảnh báo cáo</button>
+    </div>
+
+    <div id="report-area" style="background:#fff;padding:16px;border-radius:8px;border:1px solid var(--line)">
+      <div style="text-align:center;margin-bottom:14px">
+        <h2 style="margin:0;font-size:22px;color:#1f2937">🏆 BÁO CÁO THÀNH TÍCH NĂM ${year}</h2>
+        <div class="meta" style="font-size:12px">BMT Tech & Edu · Xuất ngày ${new Date().toLocaleDateString("vi-VN")}</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px">
+        <div class="card" style="margin:0;padding:10px;text-align:center"><div class="meta" style="font-size:12px">📁 Dự án có thành tích</div><b style="font-size:20px;color:#2563eb">${totalProjects}</b></div>
+        <div class="card" style="margin:0;padding:10px;text-align:center"><div class="meta" style="font-size:12px">🤖 Sản phẩm dự thi</div><b style="font-size:20px;color:#2563eb">${totalProducts}</b></div>
+        <div class="card" style="margin:0;padding:10px;text-align:center"><div class="meta" style="font-size:12px">📋 Tổng lượt dự thi</div><b style="font-size:20px;color:#1f2937">${totalResults}</b></div>
+        <div class="card" style="margin:0;padding:10px;text-align:center;background:#ecfdf5"><div class="meta" style="font-size:12px">🏆 Giải đạt được</div><b style="font-size:20px;color:#10b981">${totalAwards}</b></div>
+      </div>
+
+      ${compSections}
+    </div>
+  `;
+
+  document.getElementById("rpt-year").onchange = (e) => { state.params.rpt_year = e.target.value; bizReports(); };
+  document.getElementById("rpt-config").onclick = () => openCompetitionsConfigModal(() => bizReports());
+  document.getElementById("rpt-export").onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "⏳ Đang tạo ảnh...";
+    try {
+      // Load html2canvas từ CDN
+      if (!window.html2canvas) {
+        await new Promise((res, rej) => {
+          const s = document.createElement("script");
+          s.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+          s.onload = res; s.onerror = rej;
+          document.head.appendChild(s);
+        });
+      }
+      const node = document.getElementById("report-area");
+      const canvas = await html2canvas(node, { backgroundColor: "#ffffff", scale: 2 });
+      canvas.toBlob((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = `bao-cao-thanh-tich-${year}.png`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast("✓ Đã tải ảnh báo cáo", "ok");
+      });
+    } catch (err) {
+      toast("Lỗi: " + err.message, "err");
+    } finally {
+      e.target.disabled = false;
+      e.target.textContent = "📸 Xuất ảnh báo cáo";
+    }
+  };
+}
+
 async function openProjectModal(ex) {
   ex = ex || {};
   // Load danh sách leader để chọn người dạy
@@ -3490,7 +3940,8 @@ async function projectDetail(p) {
   const expRows = (expenses || []).map((x) => `<tr><td>${esc(x.note || "")}${x.employee_name ? ` — <b>${esc(x.employee_name)}</b>` : ""}</td><td>${fmtDate(x.expense_date)}</td><td style="text-align:right">${fmtVND(x.amount)}</td><td>${x.paid ? '<span class="badge green">Đã CK</span>' : '<span class="badge red">Chưa</span>'}</td><td><button class="btn danger sm" data-expdel="${x.id}">✕</button></td></tr>`).join("");
   body.innerHTML = `
     <div class="pill-row" style="margin-bottom:8px"><button class="btn sm" id="pj-exp">Xuất HĐ dự án (gộp)</button>
-      <button class="btn secondary sm" id="pj-qr">💰 QR nhận tiền</button></div>
+      <button class="btn secondary sm" id="pj-qr">💰 QR nhận tiền</button>
+      <button class="btn secondary sm" id="pj-products">🤖 Sản phẩm & Thành tích</button></div>
     <div class="meta">Báo giá: <b>${fmtVND(p.quote)}</b> · Thu: <b style="color:var(--green)">${fmtVND(thu)}</b> · Đã chi: <b style="color:var(--red)">${fmtVND(chiDa)}</b> (hoá đơn ${fmtVND(invSum)} + nhân công đã CK ${fmtVND(expPaidSum)})${chiNo > 0 ? ` · <b style="color:var(--amber)">Còn nợ NV: ${fmtVND(chiNo)}</b>` : ""} · LN: <b style="color:${ln < 0 ? "var(--red)" : "var(--green)"}">${fmtVND(ln)}</b></div>
 
     <h3 style="font-size:14px;margin:14px 0 4px">Thu — khoản nhận từ khách</h3>
@@ -3520,6 +3971,7 @@ async function projectDetail(p) {
     <div class="help">Chọn Nội dung có sẵn sẽ tự điền số tiền gợi ý (vẫn sửa được). Khoản chi có tên nhân viên sẽ tự cộng vào lương của người đó ở thẻ Nhân viên.</div>`;
   document.getElementById("pj-exp").onclick = () => exportProjectInvoicesModal(p);
   document.getElementById("pj-qr").onclick = () => showProjectQR(p);
+  document.getElementById("pj-products").onclick = () => openProductsModal(p);
   {
     const noteEl = document.getElementById("exp-note"), amtEl = document.getElementById("exp-amt");
     const applyPrice = () => { const v = noteEl.value.trim(); if (priceMap[v] != null && !amtEl.dataset.touched) amtEl.value = priceMap[v]; };
