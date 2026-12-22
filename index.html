@@ -3758,8 +3758,8 @@ function taskPoint(title) {
   if (!title) return 0;
   const t = title.trim().toLowerCase();
   if (TASK_POINTS_MAP[t] != null) return TASK_POINTS_MAP[t];
-  if (/^gi[ảa]i\s*ph[áa]p\s*\d+/i.test(t)) return 1.5;  // Giải pháp 1,2,3,4
-  return 0.5;  // Default: coi như nhiệm vụ khác
+  // Giải pháp 1/2/3/4 = 0.5đ (cũng như nhiệm vụ khác)
+  return 0.5;
 }
 
 async function bizReports() {
@@ -3997,19 +3997,71 @@ async function bizReports() {
     });
 
     const ranked = Object.values(perLeader).sort((a, b) => b.totalPoints - a.totalPoints);
-    const medalFor = (rank) => rank === 0 ? "🥇" : rank === 1 ? "🥈" : rank === 2 ? "🥉" : `#${rank + 1}`;
-    const bgFor = (rank) => rank === 0 ? "#fef3c7" : rank === 1 ? "#f3f4f6" : rank === 2 ? "#fef3c7" : "#fff";
 
-    const rankRows = ranked.map((r, i) => {
-      const breakdown = Object.entries(r.byTitle)
-        .sort((a, b) => b[1].point * b[1].count - a[1].point * a[1].count)
-        .map(([title, info]) => `<span style="display:inline-block;background:#f3f4f6;padding:2px 8px;border-radius:4px;margin:2px;font-size:12px">${esc(title)} × ${info.count} = <b>${(info.point * info.count).toFixed(1)}đ</b></span>`)
-        .join("");
-      return `<tr style="background:${bgFor(i)}">
-        <td style="text-align:center;font-size:20px"><b>${medalFor(i)}</b></td>
-        <td><b style="font-size:15px">${esc(r.leader.full_name || r.leader.email)}</b><div style="margin-top:4px">${breakdown}</div></td>
+    // Group theo điểm (xử lý đồng hạng)
+    const grouped = [];  // [ [leader1, leader2 đồng hạng], [leader3], ... ]
+    ranked.forEach(r => {
+      const last = grouped[grouped.length - 1];
+      if (last && last[0].totalPoints === r.totalPoints) last.push(r);
+      else grouped.push([r]);
+    });
+    const top3Groups = grouped.slice(0, 3);
+    const restFlat = grouped.slice(3).flat();
+    // Số thứ tự thực cho các leader từ hạng 4 (dự phòng đồng hạng ở top3)
+    let nextRank = 1;
+    top3Groups.forEach(g => nextRank += g.length);
+
+    // --- PODIUM ---
+    const podiumColors = ["#fbbf24", "#9ca3af", "#b45309"];  // vàng / bạc / đồng
+    const podiumHeights = [180, 140, 100];
+    const podiumMedals = ["🥇", "🥈", "🥉"];
+    const podiumOrder = [1, 0, 2];  // Hiển thị thứ tự: #2 - #1 - #3
+
+    const podiumCol = (rankIdx) => {
+      const group = top3Groups[rankIdx];
+      const h = podiumHeights[rankIdx];
+      const color = podiumColors[rankIdx];
+      const medal = podiumMedals[rankIdx];
+      if (!group || !group.length) {
+        return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end">
+          <div style="height:${h}px;background:#e5e7eb;border-radius:8px 8px 0 0;width:100%;display:flex;align-items:center;justify-content:center;font-size:28px;color:#9ca3af;font-weight:900">${rankIdx + 1}</div>
+        </div>`;
+      }
+      const winnersHTML = group.map(r => {
+        const name = r.leader.full_name || r.leader.email || "?";
+        const initial = (name.trim().split(/\s+/).pop() || "?")[0].toUpperCase();
+        return `<div style="display:flex;flex-direction:column;align-items:center;margin:0 6px 8px">
+          <div style="width:56px;height:56px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900;color:#fff;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.15)">${initial}</div>
+          <div style="font-weight:700;font-size:13px;margin-top:4px;text-align:center;max-width:120px;line-height:1.2">${esc(name)}</div>
+          <div style="font-size:11px;color:#6b7280;margin-top:2px">${r.totalTasks} NV · <b style="color:#10b981;font-size:13px">${r.totalPoints.toFixed(1)}đ</b></div>
+        </div>`;
+      }).join("");
+      return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0">
+        <div style="display:flex;flex-wrap:wrap;justify-content:center;margin-bottom:6px">${winnersHTML}</div>
+        <div style="height:${h}px;background:linear-gradient(180deg,${color} 0%,${color}cc 100%);border-radius:8px 8px 0 0;width:100%;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:900;color:#fff;text-shadow:0 2px 4px rgba(0,0,0,.2);position:relative">
+          ${medal}
+          <div style="position:absolute;bottom:4px;font-size:18px">${rankIdx + 1}</div>
+        </div>
+      </div>`;
+    };
+
+    const podiumHTML = top3Groups.length ? `
+      <div style="background:linear-gradient(180deg,#fef9c3 0%,#fff 100%);padding:16px 10px;border-radius:12px;margin-bottom:16px;border:1px solid #fde68a">
+        <div style="text-align:center;font-weight:700;font-size:14px;color:#92400e;margin-bottom:12px">🏆 BỤC VINH DANH</div>
+        <div style="display:flex;align-items:flex-end;gap:4px">
+          ${podiumOrder.map(idx => podiumCol(idx)).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    // --- LIST từ hạng 4 ---
+    const restRows = restFlat.map((r, i) => {
+      const rank = nextRank + i;
+      return `<tr>
+        <td style="text-align:center"><b>#${rank}</b></td>
+        <td><b>${esc(r.leader.full_name || r.leader.email)}</b></td>
         <td style="text-align:center"><b>${r.totalTasks}</b></td>
-        <td style="text-align:center"><b style="font-size:20px;color:#10b981">${r.totalPoints.toFixed(1)}</b></td>
+        <td style="text-align:center"><b style="color:#10b981">${r.totalPoints.toFixed(1)}</b></td>
       </tr>`;
     }).join("");
 
@@ -4019,12 +4071,16 @@ async function bizReports() {
         <div class="meta" style="font-size:12px">BMT Tech & Edu · Xuất ngày ${new Date().toLocaleDateString("vi-VN")}</div>
       </div>
       <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:12px;font-size:12px">
-        💡 <b>Cách tính điểm theo nhiệm vụ:</b> Ý tưởng/Viết đề cương <b>3đ</b> · Viết chương trình <b>2đ</b> · Thiết kế mô hình <b>2đ</b> · Giải pháp 1/2/3/4 <b>1.5đ</b> · Thiết kế mạch <b>1đ</b> · Hàn mạch/Lắp ráp/Viết báo cáo/Khác <b>0.5đ</b>
+        💡 <b>Cách tính điểm:</b> Ý tưởng/Đề cương <b>3đ</b> · Viết CT <b>2đ</b> · TK mô hình <b>2đ</b> · TK mạch <b>1đ</b> · Hàn/Lắp ráp/Báo cáo/Giải pháp/Khác <b>0.5đ</b>
       </div>
-      <div class="table-wrap"><table style="font-size:14px">
-        <thead><tr><th style="text-align:center;width:60px">Hạng</th><th>Leader & Nhiệm vụ đã làm</th><th style="text-align:center;width:80px">Số NV</th><th style="text-align:center;width:90px">Tổng điểm</th></tr></thead>
-        <tbody>${rankRows || `<tr><td colspan="4" class="empty">Chưa có nhiệm vụ nào được duyệt trong năm ${year}.</td></tr>`}</tbody>
-      </table></div>
+      ${podiumHTML || `<div class="empty"><div class="em">👥</div><p>Chưa có nhiệm vụ nào được duyệt trong năm ${year}.</p></div>`}
+      ${restFlat.length ? `
+        <h3 style="font-size:14px;margin:12px 0 6px;color:#374151">📋 Danh sách còn lại</h3>
+        <div class="table-wrap"><table style="font-size:14px">
+          <thead><tr><th style="text-align:center;width:70px">Hạng</th><th>Leader</th><th style="text-align:center;width:90px">Số NV</th><th style="text-align:center;width:100px">Điểm</th></tr></thead>
+          <tbody>${restRows}</tbody>
+        </table></div>
+      ` : ""}
     `;
     exportFileName = `bao-cao-ca-nhan-${year}.png`;
   }
