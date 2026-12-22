@@ -1015,6 +1015,11 @@ async function bizAttendance() {
                     ? ' <span class="badge green">Đã CK</span>'
                     : ""
                 }
+                ${
+                  x.status === "approved" && Number(x.meal_cost) > 0
+                    ? ` <span class="badge amber" title="Phụ cấp ăn/nước">🍔 ${fmtVND(x.meal_cost)}</span>`
+                    : ""
+                }
               </td>
 
               <td>
@@ -1071,6 +1076,13 @@ async function bizAttendance() {
                         data-attreopen="${x.id}">
                         Mở lại
                       </button>
+                      ${x.status === "approved" ? `<button
+                        class="btn ghost sm"
+                        data-attmeal="${x.id}"
+                        data-cur="${x.meal_cost || 0}"
+                        title="Sửa phụ cấp ăn/nước">
+                        🍔
+                      </button>` : ""}
                     `
                     : ""
                 }
@@ -1295,12 +1307,18 @@ async function bizAttendance() {
       );
     }
 
+    // Hỏi có mời nước/đồ ăn không
+    const mealStr = prompt("🍔 Buổi làm này có mời nước / đồ ăn không?\n\nNhập số tiền đã chi (VND). Để trống hoặc 0 nếu không mời:");
+    if (mealStr === null) return; // user hủy
+    const meal_cost = Math.max(0, Number(mealStr) || 0);
+
     const { error } =
       await sb
         .from("biz_attendance")
         .update({
           status: "approved",
           admin_note: "",
+          meal_cost,
           updated_at:
             new Date().toISOString()
         })
@@ -1315,7 +1333,7 @@ async function bizAttendance() {
         "err"
       );
 
-    toast("Đã duyệt", "ok");
+    toast(meal_cost > 0 ? `Đã duyệt + ghi phụ cấp ăn/nước ${fmtVND(meal_cost)}` : "Đã duyệt", "ok");
     bizAttendance();
 
   }, bcontent());
@@ -1390,6 +1408,21 @@ async function bizAttendance() {
       .eq("id", id);
     if (error) return toast("Lỗi: " + error.message, "err");
     toast("Đã đóng ca, giờ có thể duyệt", "ok");
+    bizAttendance();
+  }, bcontent());
+
+  // ===========================
+  // SỬA PHỤ CẤP ĂN/NƯỚC
+  // ===========================
+  on("[data-attmeal]", "click", async (e) => {
+    const rowId = e.currentTarget.dataset.attmeal;
+    const cur = Number(e.currentTarget.dataset.cur) || 0;
+    const mealStr = prompt(`🍔 Sửa phụ cấp ăn/nước cho buổi làm này (hiện tại: ${fmtVND(cur)}):\n\nNhập số tiền mới (0 nếu không mời):`, cur);
+    if (mealStr === null) return;
+    const meal_cost = Math.max(0, Number(mealStr) || 0);
+    const { error } = await sb.from("biz_attendance").update({ meal_cost }).eq("id", rowId);
+    if (error) return toast("Lỗi: " + error.message, "err");
+    toast(meal_cost > 0 ? `Đã cập nhật phụ cấp ăn/nước: ${fmtVND(meal_cost)}` : "Đã xoá phụ cấp ăn/nước", "ok");
     bizAttendance();
   }, bcontent());
 
@@ -3003,15 +3036,17 @@ async function bizProjects() {
     sb.from("biz_invoices").select("project_name,total"),
     sb.from("biz_expenses").select("project_id,amount,paid"),
     sb.from("biz_incomes").select("project_id,amount"),
-    sb.from("biz_attendance").select("transport,paid,status").eq("status", "approved").eq("paid", true),
+    sb.from("biz_attendance").select("transport,paid,status,meal_cost").eq("status", "approved"),
     getAttRates(),
     sb.from("profiles").select("id,full_name").eq("role", "leader"),
     sb.from("biz_bonuses").select("amount"),
   ]);
   const leaderNameById = {}; (leaderProfiles || []).forEach((l) => leaderNameById[l.id] = l.full_name);
-  // Tổng phụ cấp đã CK cho toàn bộ leader (không gắn với dự án nào)
-  const allowancePaid = (attRows || []).reduce((s, x) =>
+  // Tổng phụ cấp đi lại đã CK (chỉ tính buổi đã paid=true)
+  const allowancePaid = (attRows || []).filter(x => x.paid).reduce((s, x) =>
     s + (x.transport === "ca_nhan" ? (rates.ca_nhan || 0) : (rates.xe_om || 0)), 0);
+  // Tổng phụ cấp ăn/nước (admin đã chi, không phụ thuộc paid)
+  const mealTotal = (attRows || []).reduce((s, x) => s + Number(x.meal_cost || 0), 0);
   // Tổng thưởng (RLS giới hạn ở admin, với accountant sẽ fail → bonuses = null)
   const totalBonus = (bonuses || []).reduce((s, x) => s + Number(x.amount || 0), 0);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi tải dự án: ${esc(error.message)}</div>`; return; }
@@ -3083,7 +3118,7 @@ async function bizProjects() {
   }).join("");
   const stat = (label, val, color, hint) => `<div class="card" style="margin:0;flex:1;min-width:170px;padding:10px 12px"><div class="meta" style="font-size:12px">${label}${hint ? ` <span class="meta" title="${esc(hint)}" style="cursor:help">ⓘ</span>` : ""}</div><div style="font-size:1.02rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${color ? "color:" + color : ""}" title="${fmtVND(val)}">${fmtVND(val)}</div></div>`;
   const tChuaThu = tQuote - tThu;
-  const tLN = tThu - tChi - allowancePaid - totalBonus;
+  const tLN = tThu - tChi - allowancePaid - totalBonus - mealTotal;
   const filterLabel = pjFilter === "done" ? "đã hoàn thành" : pjFilter === "all" ? "tất cả" : "đang chạy";
   const emptyMsg = pjFilter === "active"
     ? (nDone > 0 ? `<div class="empty"><div class="em">🎉</div><p>Không có dự án đang chạy. ${nDone} dự án đã hoàn thành — chọn "Đã hoàn thành" hoặc "Tất cả" ở bộ lọc để xem.</p></div>`
@@ -3093,7 +3128,7 @@ async function bizProjects() {
       : `<div class="empty"><div class="em">📁</div><p>Chưa có dự án. Bấm "Tạo dự án".</p></div>`;
   bcontent().innerHTML = `
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
-      ${stat("Tổng báo giá", tQuote)}${stat("Tổng thu", tThu, "var(--green)")}${stat("Chưa thu", tChuaThu, tChuaThu > 0 ? "var(--amber)" : "var(--muted)", "= Tổng báo giá − Tổng thu")}${stat("Tổng chi", tChi, "var(--red)")}${stat("Phụ cấp đã CK", allowancePaid, "var(--red)", "Tổng phụ cấp đã chuyển khoản cho leader (từ Chấm công).")}${stat("Thưởng", totalBonus, "var(--red)", "Tổng thưởng cho nhân viên (từ tab Thưởng). Trừ vào Lợi nhuận.")}${stat("Tổng lợi nhuận", tLN, tLN < 0 ? "var(--red)" : "var(--green)", "= Tổng thu − Tổng chi − Phụ cấp đã CK − Thưởng")}
+      ${stat("Tổng báo giá", tQuote)}${stat("Tổng thu", tThu, "var(--green)")}${stat("Chưa thu", tChuaThu, tChuaThu > 0 ? "var(--amber)" : "var(--muted)", "= Tổng báo giá − Tổng thu")}${stat("Tổng chi", tChi, "var(--red)")}${stat("Phụ cấp đi lại", allowancePaid, "var(--red)", "Tổng phụ cấp đi lại đã CK cho leader (từ Chấm công).")}${stat("Phụ cấp ăn/nước", mealTotal, "var(--red)", "Tổng tiền admin chi mua nước / đồ ăn cho các buổi làm (nhập khi duyệt Chấm công).")}${stat("Thưởng", totalBonus, "var(--red)", "Tổng thưởng cho nhân viên (từ tab Thưởng). Trừ vào Lợi nhuận.")}${stat("Tổng lợi nhuận", tLN, tLN < 0 ? "var(--red)" : "var(--green)", "= Tổng thu − Tổng chi − Phụ cấp đi lại − Phụ cấp ăn/nước − Thưởng")}
     </div>
     <p class="meta" style="margin:0 0 6px">Số liệu tổng tính cho <b>tất cả dự án</b> (${allProjects.length}) · Danh sách bên dưới đang hiển thị <b>${filterLabel}</b>.</p>
     <div class="pill-row">
