@@ -195,8 +195,6 @@ tr.g-red td{background:#fee2e2 !important}
 
   <!-- Thư viện Supabase (chỉ phần này tải từ CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <!-- html2canvas để xuất báo cáo thành ảnh (chỉ tải khi mở tab Báo cáo) -->
-  <script>window.__loadH2C = () => new Promise((res, rej) => { if (window.html2canvas) return res(); const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });</script>
 
   <!-- Cấu hình -->
   <script>
@@ -516,13 +514,12 @@ function bizHome() {
   if (r === "admin") tabs.push(["stockreq", "Xuất kho"]);
   if (r === "admin") tabs.push(["notify", "Thông báo"]);
   if (r === "admin") tabs.push(["attendance", "Chấm công"]);
-  if (r === "admin") tabs.push(["reports", "📊 Báo cáo"]);
   setContent(`
     <div class="section-title"><h2>Quản lý</h2></div>
     <div class="tabbar">${tabs.map(([k, l]) => `<button data-btab="${k}" class="${tab === k ? "active" : ""}">${esc(l)}${k === "notify" ? ' <span id="notify-badge"></span>' : ""}${k === "finance" ? ' <span id="finance-badge"></span>' : ""}${k === "stockreq" ? ' <span id="stockreq-badge"></span>' : ""}</button>`).join("")}</div>
     <div id="bcontent">${loadingHTML()}</div>`);
   on("[data-btab]", "click", (e) => go("biz-home", { btab: e.currentTarget.dataset.btab }), content());
-  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, stockreq: adminStockRequests, notify: bizNotify, attendance: bizAttendance, reports: bizReports }[tab] || bizInvoices)();
+  ({ invoices: bizInvoices, prices: bizPrices, stock: bizStock, projects: bizProjects, employees: bizEmployees, bonus: bizBonus, finance: bizFinance, stockreq: adminStockRequests, notify: bizNotify, attendance: bizAttendance }[tab] || bizInvoices)();
   if (r === "admin") (async () => {
     const { count } = await sb.from("biz_tasks").select("id", { count: "exact", head: true }).eq("status", "review");
     const el = document.getElementById("notify-badge");
@@ -3430,227 +3427,6 @@ async function openProjectStatsModal() {
   render("all");
 }
 
-/* ============================================================
-   TAB BÁO CÁO: Doanh thu (tháng/quý) + Thành tích dự án
-   Có nút xuất ảnh (html2canvas)
-   ============================================================ */
-async function bizReports() {
-  bcontent().innerHTML = loadingHTML();
-  const period = state.params.rpt_period || "month"; // "month" | "quarter"
-  const year = Number(state.params.rpt_year) || new Date().getFullYear();
-
-  const [{ data: projects }, { data: invoices }, { data: expenses }, { data: incomes },
-         { data: attRows }, ratesRow, { data: bonuses }, { data: mealRows }] = await Promise.all([
-    sb.from("biz_projects").select("*"),
-    sb.from("biz_invoices").select("project_name,total,invoice_date"),
-    sb.from("biz_expenses").select("project_id,amount,paid,expense_date"),
-    sb.from("biz_incomes").select("project_id,amount,income_date"),
-    sb.from("biz_attendance").select("transport,paid,work_date,status").eq("status", "approved").eq("paid", true),
-    sb.from("biz_settings").select("value").eq("key", "att_rates").maybeSingle(),
-    sb.from("biz_bonuses").select("amount,created_at"),
-    sb.from("biz_meal_costs").select("amount,meal_date"),
-  ]);
-
-  const rates = (ratesRow && ratesRow.data && ratesRow.data.value) || { ca_nhan: 0, xe_om: 0 };
-  const projById = {}; (projects || []).forEach(p => projById[p.id] = p);
-
-  // === 1. DOANH THU THEO TRỤC THỜI GIAN ===
-  // Phân nhóm: tháng (1-12) hoặc quý (1-4)
-  const binLabel = (d) => {
-    const dt = new Date(d);
-    const m = dt.getMonth() + 1;
-    if (period === "quarter") return `Q${Math.ceil(m / 3)}`;
-    return `T${m}`;
-  };
-  const yearOf = (d) => new Date(d).getFullYear();
-  const binCount = period === "quarter" ? 4 : 12;
-  const bins = Array.from({ length: binCount }, (_, i) => period === "quarter" ? `Q${i + 1}` : `T${i + 1}`);
-  const emptyBinMap = () => Object.fromEntries(bins.map(b => [b, 0]));
-
-  const thu = emptyBinMap(), chiHD = emptyBinMap(), chiNV = emptyBinMap();
-  (incomes || []).forEach(x => { if (yearOf(x.income_date) === year) thu[binLabel(x.income_date)] += Number(x.amount || 0); });
-  (invoices || []).forEach(iv => { if (yearOf(iv.invoice_date) === year) chiHD[binLabel(iv.invoice_date)] += Number(iv.total || 0); });
-  (expenses || []).forEach(e => { if (e.paid && yearOf(e.expense_date) === year) chiNV[binLabel(e.expense_date)] += Number(e.amount || 0); });
-
-  const chiAllow = emptyBinMap();
-  (attRows || []).forEach(a => {
-    if (yearOf(a.work_date) !== year) return;
-    chiAllow[binLabel(a.work_date)] += (a.transport === "ca_nhan" ? (rates.ca_nhan || 0) : (rates.xe_om || 0));
-  });
-  const chiBonus = emptyBinMap();
-  (bonuses || []).forEach(b => { if (yearOf(b.created_at) === year) chiBonus[binLabel(b.created_at)] += Number(b.amount || 0); });
-  const chiMeal = emptyBinMap();
-  (mealRows || []).forEach(m => { if (yearOf(m.meal_date) === year) chiMeal[binLabel(m.meal_date)] += Number(m.amount || 0); });
-
-  const lnByBin = {};
-  bins.forEach(b => {
-    lnByBin[b] = thu[b] - chiHD[b] - chiNV[b] - chiAllow[b] - chiBonus[b] - chiMeal[b];
-  });
-  const totalThu = Object.values(thu).reduce((s, x) => s + x, 0);
-  const totalChi = bins.reduce((s, b) => s + chiHD[b] + chiNV[b] + chiAllow[b] + chiBonus[b] + chiMeal[b], 0);
-  const totalLN = totalThu - totalChi;
-
-  // === 2. THÀNH TÍCH ===
-  const achievementLabels = {
-    school_won: { label: "🥇 Cấp Trường — Có giải", color: "#10b981" },
-    school_participated: { label: "🎖 Cấp Trường — Tham dự", color: "#86efac" },
-    city_won: { label: "🥇 Cấp Thành phố — Có giải", color: "#2563eb" },
-    city_participated: { label: "🎖 Cấp Thành phố — Tham dự", color: "#93c5fd" },
-    national_won: { label: "🥇 Cấp Quốc gia — Có giải", color: "#dc2626" },
-    national_participated: { label: "🎖 Cấp Quốc gia — Tham dự", color: "#fca5a5" },
-    dropped: { label: "⛔ Dừng giữa chừng", color: "#6b7280" },
-    _none: { label: "⏳ Đang chạy / Chưa có kết quả", color: "#d1d5db" },
-  };
-  const achCount = { _none: 0 };
-  Object.keys(achievementLabels).forEach(k => { achCount[k] = 0; });
-  (projects || []).forEach(p => {
-    const k = p.achievement || "_none";
-    achCount[k] = (achCount[k] || 0) + 1;
-  });
-  const totalProj = (projects || []).length;
-
-  // === VẼ UI ===
-  // Thanh ngang chart đơn giản (SVG)
-  const maxLN = Math.max(1, ...Object.values(lnByBin).map(Math.abs));
-  const maxThuChi = Math.max(1, ...bins.map(b => Math.max(thu[b], chiHD[b] + chiNV[b] + chiAllow[b] + chiBonus[b] + chiMeal[b])));
-
-  const svgW = 720, svgH = 280, padL = 50, padB = 36, padT = 20, padR = 10;
-  const chartW = svgW - padL - padR, chartH = svgH - padT - padB;
-  const barW = chartW / bins.length * 0.35;
-  const bars = bins.map((b, i) => {
-    const cx = padL + (chartW / bins.length) * (i + 0.5);
-    const thuH = (thu[b] / maxThuChi) * chartH;
-    const chiB = chiHD[b] + chiNV[b] + chiAllow[b] + chiBonus[b] + chiMeal[b];
-    const chiH = (chiB / maxThuChi) * chartH;
-    return `
-      <rect x="${cx - barW - 2}" y="${padT + chartH - thuH}" width="${barW}" height="${thuH}" fill="#10b981" rx="2"/>
-      <rect x="${cx + 2}" y="${padT + chartH - chiH}" width="${barW}" height="${chiH}" fill="#ef4444" rx="2"/>
-      <text x="${cx}" y="${svgH - 20}" text-anchor="middle" font-size="11" fill="#374151">${b}</text>
-      <text x="${cx}" y="${svgH - 6}" text-anchor="middle" font-size="10" fill="${lnByBin[b] >= 0 ? '#10b981' : '#ef4444'}" font-weight="700">${lnByBin[b] >= 0 ? '+' : ''}${(lnByBin[b] / 1e6).toFixed(1)}M</text>
-    `;
-  }).join("");
-  // Y axis labels
-  const yTicks = 4;
-  const yLabels = Array.from({ length: yTicks + 1 }, (_, i) => {
-    const v = (maxThuChi / yTicks) * i;
-    const y = padT + chartH - (v / maxThuChi) * chartH;
-    return `<line x1="${padL}" y1="${y}" x2="${svgW - padR}" y2="${y}" stroke="#e5e7eb" stroke-dasharray="2,3"/>
-            <text x="${padL - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="#6b7280">${(v / 1e6).toFixed(0)}M</text>`;
-  }).join("");
-
-  // Legend
-  const legend = `
-    <div style="display:flex;gap:16px;font-size:12px;margin-top:4px">
-      <span><span style="display:inline-block;width:12px;height:12px;background:#10b981;border-radius:2px;vertical-align:middle;margin-right:4px"></span>Thu</span>
-      <span><span style="display:inline-block;width:12px;height:12px;background:#ef4444;border-radius:2px;vertical-align:middle;margin-right:4px"></span>Chi</span>
-      <span>Số dưới: Lợi nhuận (triệu đồng)</span>
-    </div>`;
-
-  // Bảng thành tích
-  const achRows = Object.entries(achievementLabels).map(([k, info]) => {
-    const count = achCount[k] || 0;
-    const pct = totalProj > 0 ? Math.round(count / totalProj * 100) : 0;
-    return `<tr>
-      <td><span style="display:inline-block;width:12px;height:12px;background:${info.color};border-radius:2px;vertical-align:middle;margin-right:6px"></span>${info.label}</td>
-      <td style="text-align:center"><b>${count}</b></td>
-      <td style="text-align:center">${pct}%</td>
-      <td style="width:150px"><div style="background:#e5e7eb;border-radius:4px;overflow:hidden;height:16px"><div style="background:${info.color};width:${pct}%;height:100%"></div></div></td>
-    </tr>`;
-  }).join("");
-
-  // List dự án có giải (highlight)
-  const wonProjects = (projects || []).filter(p => p.achievement && p.achievement.endsWith("_won"));
-  const droppedProjects = (projects || []).filter(p => p.achievement === "dropped");
-
-  // Years select
-  const yearsSet = new Set();
-  (incomes || []).forEach(x => yearsSet.add(yearOf(x.income_date)));
-  (invoices || []).forEach(x => yearsSet.add(yearOf(x.invoice_date)));
-  yearsSet.add(new Date().getFullYear());
-  const yearsList = [...yearsSet].sort((a, b) => b - a);
-
-  bcontent().innerHTML = `
-    <div class="pill-row" style="margin-bottom:12px">
-      <select id="rpt-year" style="max-width:140px">
-        ${yearsList.map(y => `<option value="${y}" ${y === year ? "selected" : ""}>Năm ${y}</option>`).join("")}
-      </select>
-      <select id="rpt-period" style="max-width:140px">
-        <option value="month" ${period === "month" ? "selected" : ""}>📅 Theo tháng</option>
-        <option value="quarter" ${period === "quarter" ? "selected" : ""}>📊 Theo quý</option>
-      </select>
-      <button class="btn success" id="rpt-export">📸 Xuất ảnh báo cáo</button>
-    </div>
-
-    <div id="report-area" style="background:#fff;padding:16px;border-radius:8px;border:1px solid var(--line)">
-      <div style="text-align:center;margin-bottom:12px">
-        <h2 style="margin:0;font-size:22px">📊 BÁO CÁO HIỆU SUẤT NĂM ${year}</h2>
-        <div class="meta" style="font-size:12px">BMT Tech & Edu · Xuất ngày ${new Date().toLocaleDateString("vi-VN")}</div>
-      </div>
-
-      <h3 style="font-size:16px;margin:14px 0 8px;border-bottom:2px solid #10b981;padding-bottom:4px">💰 1. DOANH THU ${period === "quarter" ? "THEO QUÝ" : "THEO THÁNG"}</h3>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px">
-        <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:12px">Tổng Thu</div><b style="color:var(--green);font-size:18px">${fmtVND(totalThu)}</b></div>
-        <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:12px">Tổng Chi</div><b style="color:var(--red);font-size:18px">${fmtVND(totalChi)}</b></div>
-        <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:12px">Lợi Nhuận Năm</div><b style="color:${totalLN >= 0 ? 'var(--green)' : 'var(--red)'};font-size:18px">${fmtVND(totalLN)}</b></div>
-      </div>
-      <div style="overflow-x:auto">
-        <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;min-width:500px;height:auto;background:#fafbfc;border-radius:6px">
-          ${yLabels}
-          ${bars}
-          <line x1="${padL}" y1="${padT + chartH}" x2="${svgW - padR}" y2="${padT + chartH}" stroke="#374151" stroke-width="1"/>
-        </svg>
-      </div>
-      ${legend}
-
-      <h3 style="font-size:16px;margin:20px 0 8px;border-bottom:2px solid #2563eb;padding-bottom:4px">🏆 2. THÀNH TÍCH DỰ ÁN (Tổng ${totalProj} dự án)</h3>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Phân loại</th><th style="text-align:center;width:70px">Số DA</th><th style="text-align:center;width:60px">%</th><th>Biểu đồ</th></tr></thead>
-        <tbody>${achRows}</tbody>
-      </table></div>
-
-      ${wonProjects.length ? `
-        <h4 style="font-size:14px;margin:14px 0 6px;color:#10b981">🏅 Dự án đạt giải (${wonProjects.length})</h4>
-        <ul style="margin:0;padding-left:20px;font-size:13px">
-          ${wonProjects.map(p => `<li><b>${esc(p.name)}</b> — ${achievementLabels[p.achievement].label.replace(/^🥇 /, "")}${p.customer_name ? ` (${esc(p.customer_name)})` : ""}</li>`).join("")}
-        </ul>
-      ` : ""}
-
-      ${droppedProjects.length ? `
-        <h4 style="font-size:14px;margin:14px 0 6px;color:#6b7280">⛔ Dự án đã dừng (${droppedProjects.length})</h4>
-        <ul style="margin:0;padding-left:20px;font-size:13px;color:#6b7280">
-          ${droppedProjects.map(p => `<li>${esc(p.name)}${p.customer_name ? ` — ${esc(p.customer_name)}` : ""}</li>`).join("")}
-        </ul>
-      ` : ""}
-    </div>
-  `;
-
-  document.getElementById("rpt-year").onchange = (e) => { state.params.rpt_year = e.target.value; bizReports(); };
-  document.getElementById("rpt-period").onchange = (e) => { state.params.rpt_period = e.target.value; bizReports(); };
-
-  document.getElementById("rpt-export").onclick = async (e) => {
-    e.target.disabled = true;
-    e.target.textContent = "⏳ Đang tạo ảnh...";
-    try {
-      await window.__loadH2C();
-      const node = document.getElementById("report-area");
-      const canvas = await html2canvas(node, { backgroundColor: "#ffffff", scale: 2 });
-      canvas.toBlob((blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url; a.download = `bao-cao-${year}-${period === "quarter" ? "quy" : "thang"}.png`;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-        toast("✓ Đã tải ảnh báo cáo", "ok");
-      });
-    } catch (err) {
-      toast("Lỗi: " + err.message, "err");
-    } finally {
-      e.target.disabled = false;
-      e.target.textContent = "📸 Xuất ảnh báo cáo";
-    }
-  };
-}
-
 async function openProjectModal(ex) {
   ex = ex || {};
   // Load danh sách leader để chọn người dạy
@@ -3668,25 +3444,6 @@ async function openProjectModal(ex) {
       </select>
       <div class="help">Chọn Leader sẽ đứng lớp dạy TG. Chỉ Leader được chọn ở đây mới tham gia xếp lịch tự động, không phải tất cả Leader có task.</div>
     </div>
-    <div class="field"><label>🏆 Thành tích dự án</label>
-      <select id="pj-achievement">
-        <option value="">— Chưa có kết quả —</option>
-        <optgroup label="🏫 Cấp Trường">
-          <option value="school_won" ${ex.achievement === "school_won" ? "selected" : ""}>🥇 Cấp Trường — Có giải</option>
-          <option value="school_participated" ${ex.achievement === "school_participated" ? "selected" : ""}>🎖 Cấp Trường — Chỉ tham dự</option>
-        </optgroup>
-        <optgroup label="🏙 Cấp Thành phố">
-          <option value="city_won" ${ex.achievement === "city_won" ? "selected" : ""}>🥇 Cấp Thành phố — Có giải</option>
-          <option value="city_participated" ${ex.achievement === "city_participated" ? "selected" : ""}>🎖 Cấp Thành phố — Chỉ tham dự</option>
-        </optgroup>
-        <optgroup label="🌏 Cấp Quốc gia">
-          <option value="national_won" ${ex.achievement === "national_won" ? "selected" : ""}>🥇 Cấp Quốc gia — Có giải</option>
-          <option value="national_participated" ${ex.achievement === "national_participated" ? "selected" : ""}>🎖 Cấp Quốc gia — Chỉ tham dự</option>
-        </optgroup>
-        <option value="dropped" ${ex.achievement === "dropped" ? "selected" : ""}>⛔ Dừng giữa chừng</option>
-      </select>
-      <div class="help">Dùng để báo cáo thành tích. Có thể để trống nếu dự án đang chạy.</div>
-    </div>
     <div class="field"><label>Ghi chú</label><input id="pj-note" value="${esc(ex.note || "")}"/></div>
     <div class="help">Mẹo: đặt tên dự án trùng với ô "Dự án" trên hoá đơn để tự cộng vào phần Thu.</div>`,
     `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="pj-save">Lưu</button>`);
@@ -3700,7 +3457,6 @@ async function openProjectModal(ex) {
       quote: Number(document.getElementById("pj-quote").value) || 0,
       note: document.getElementById("pj-note").value.trim(),
       teaching_leader_id: document.getElementById("pj-teacher").value || null,
-      achievement: document.getElementById("pj-achievement").value || null,
     };
     const res = ex.id ? await sb.from("biz_projects").update(payload).eq("id", ex.id) : await sb.from("biz_projects").insert(payload);
     if (res.error) { toast("Lỗi: " + res.error.message, "err"); e.target.disabled = false; return; }
