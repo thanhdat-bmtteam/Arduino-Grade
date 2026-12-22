@@ -718,11 +718,12 @@ async function bizAttendance() {
   bcontent().innerHTML = loadingHTML();
   const rates = await getAttRates();
 
-  // Lấy chấm công + Leader + Nhân viên
+  // Lấy chấm công + Leader + Nhân viên + Phụ cấp ăn/nước
   const [
     { data: rows, error },
     { data: leaders, error: leaderError },
-    { data: employees, error: empError }
+    { data: employees, error: empError },
+    { data: mealRows }
   ] = await Promise.all([
     sb.from("biz_attendance")
       .select("*")
@@ -736,8 +737,13 @@ async function bizAttendance() {
 
     // STK + ngân hàng lấy từ Nhân viên
     sb.from("biz_employees")
-      .select("id,name,bank_account,bank_code")
+      .select("id,name,bank_account,bank_code"),
+
+    sb.from("biz_meal_costs")
+      .select("*")
+      .order("meal_date", { ascending: false })
   ]);
+  const mealByDate = {}; (mealRows || []).forEach(m => mealByDate[m.meal_date] = m);
 
   if (error) {
     bcontent().innerHTML =
@@ -928,6 +934,14 @@ async function bizAttendance() {
       <button class="btn secondary sm" id="att-rates">
         ⚙ Đơn giá phụ cấp
       </button>
+      <button class="btn sm" id="att-meal">
+        🍔 Phụ cấp ăn/nước${(() => {
+          // Đếm ngày có chấm công mà chưa nhập meal_cost
+          const dates = [...new Set((rows || []).map(r => r.work_date))].filter(Boolean);
+          const missing = dates.filter(d => !(d in mealByDate)).length;
+          return missing > 0 ? ` <span class="badge red">${missing}</span>` : "";
+        })()}
+      </button>
       <button class="btn secondary sm" id="att-offsite">
         🏢 Tạo sự kiện ngoại khoá
       </button>
@@ -1015,11 +1029,6 @@ async function bizAttendance() {
                     ? ' <span class="badge green">Đã CK</span>'
                     : ""
                 }
-                ${
-                  x.status === "approved" && Number(x.meal_cost) > 0
-                    ? ` <span class="badge amber" title="Phụ cấp ăn/nước">🍔 ${fmtVND(x.meal_cost)}</span>`
-                    : ""
-                }
               </td>
 
               <td>
@@ -1076,13 +1085,6 @@ async function bizAttendance() {
                         data-attreopen="${x.id}">
                         Mở lại
                       </button>
-                      ${x.status === "approved" ? `<button
-                        class="btn ghost sm"
-                        data-attmeal="${x.id}"
-                        data-cur="${x.meal_cost || 0}"
-                        title="Sửa phụ cấp ăn/nước">
-                        🍔
-                      </button>` : ""}
                     `
                     : ""
                 }
@@ -1267,6 +1269,7 @@ async function bizAttendance() {
     () => openAttRatesModal(rates);
   document.getElementById("att-offsite").onclick = () => openOffsiteEventModal();
   document.getElementById("att-enroll").onclick = () => openFingerprintEnrollModal();
+  document.getElementById("att-meal").onclick = () => openMealCostsModal(rows || [], mealByDate);
 
   // ===========================
   // TOGGLE ẨN/HIỆN ĐÃ CK
@@ -1307,18 +1310,12 @@ async function bizAttendance() {
       );
     }
 
-    // Hỏi có mời nước/đồ ăn không
-    const mealStr = prompt("🍔 Buổi làm này có mời nước / đồ ăn không?\n\nNhập số tiền đã chi (VND). Để trống hoặc 0 nếu không mời:");
-    if (mealStr === null) return; // user hủy
-    const meal_cost = Math.max(0, Number(mealStr) || 0);
-
     const { error } =
       await sb
         .from("biz_attendance")
         .update({
           status: "approved",
           admin_note: "",
-          meal_cost,
           updated_at:
             new Date().toISOString()
         })
@@ -1333,7 +1330,7 @@ async function bizAttendance() {
         "err"
       );
 
-    toast(meal_cost > 0 ? `Đã duyệt + ghi phụ cấp ăn/nước ${fmtVND(meal_cost)}` : "Đã duyệt", "ok");
+    toast("Đã duyệt", "ok");
     bizAttendance();
 
   }, bcontent());
@@ -1411,21 +1408,6 @@ async function bizAttendance() {
     bizAttendance();
   }, bcontent());
 
-  // ===========================
-  // SỬA PHỤ CẤP ĂN/NƯỚC
-  // ===========================
-  on("[data-attmeal]", "click", async (e) => {
-    const rowId = e.currentTarget.dataset.attmeal;
-    const cur = Number(e.currentTarget.dataset.cur) || 0;
-    const mealStr = prompt(`🍔 Sửa phụ cấp ăn/nước cho buổi làm này (hiện tại: ${fmtVND(cur)}):\n\nNhập số tiền mới (0 nếu không mời):`, cur);
-    if (mealStr === null) return;
-    const meal_cost = Math.max(0, Number(mealStr) || 0);
-    const { error } = await sb.from("biz_attendance").update({ meal_cost }).eq("id", rowId);
-    if (error) return toast("Lỗi: " + error.message, "err");
-    toast(meal_cost > 0 ? `Đã cập nhật phụ cấp ăn/nước: ${fmtVND(meal_cost)}` : "Đã xoá phụ cấp ăn/nước", "ok");
-    bizAttendance();
-  }, bcontent());
-
   on("[data-attreopen]", "click", async (e) => {
 
     const { error } =
@@ -1482,6 +1464,76 @@ async function openAttRatesModal(rates) {
     const { error } = await sb.from("biz_settings").upsert({ key: "att_rates", value: val }, { onConflict: "key" });
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
     toast("Đã lưu", "ok"); closeModal(); bizAttendance();
+  };
+}
+
+/* ---------- Modal phụ cấp ăn/nước THEO NGÀY ---------- */
+async function openMealCostsModal(attRows, mealByDate) {
+  // Gom các ngày có chấm công, kèm số leader đi làm ngày đó
+  const dateInfo = {};
+  (attRows || []).forEach(r => {
+    const d = r.work_date;
+    if (!d) return;
+    if (!dateInfo[d]) dateInfo[d] = { leaders: new Set(), count: 0 };
+    dateInfo[d].leaders.add(r.leader_id);
+    dateInfo[d].count++;
+  });
+  const sortedDates = Object.keys(dateInfo).sort().reverse();
+  if (!sortedDates.length) { toast("Chưa có ngày nào có chấm công", "err"); return; }
+
+  const rows = sortedDates.map((d) => {
+    const info = dateInfo[d];
+    const meal = mealByDate[d];
+    const amount = meal ? Number(meal.amount || 0) : "";
+    const note = meal ? (meal.note || "") : "";
+    const notEntered = !meal;
+    return `<tr${notEntered ? ' style="background:#fef3c7"' : ''}>
+      <td>${fmtDate(d)}</td>
+      <td style="text-align:center">${info.leaders.size} người (${info.count} ca)</td>
+      <td style="text-align:right"><input type="number" class="meal-amt" data-date="${d}" value="${amount}" placeholder="0 = không mời" style="width:110px;text-align:right"/></td>
+      <td><input type="text" class="meal-note" data-date="${d}" value="${esc(note)}" placeholder="VD: Mua trà sữa + bánh mì" style="width:100%"/></td>
+      <td style="text-align:center">${notEntered ? '<span class="badge amber">Chưa nhập</span>' : '<span class="badge green">✓</span>'}</td>
+    </tr>`;
+  }).join("");
+
+  showModal("🍔 Phụ cấp ăn/nước theo ngày", `
+    <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
+      💡 Mỗi ngày có chấm công là 1 dòng. Nhập tổng tiền admin đã chi mua nước / đồ ăn cho cả ngày đó (bao nhiêu người cùng mời cũng cho 1 khoản chung). <b>0 = ngày đó không mời</b>. Ngày <span style="background:#fef3c7;padding:1px 6px;border-radius:3px">vàng</span> là chưa nhập.
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Ngày</th><th style="text-align:center">Chấm công</th><th style="text-align:right">Tiền chi (đ)</th><th>Ghi chú</th><th style="text-align:center">Trạng thái</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
+    <button class="btn" id="meal-save">💾 Lưu tất cả</button>
+  `, "wide");
+
+  document.getElementById("meal-save").onclick = async (e) => {
+    e.target.disabled = true;
+    const amtInputs = document.querySelectorAll(".meal-amt");
+    const noteInputs = document.querySelectorAll(".meal-note");
+    const noteByDate = {}; noteInputs.forEach(i => noteByDate[i.dataset.date] = i.value.trim());
+    const upserts = [];
+    amtInputs.forEach(i => {
+      const d = i.dataset.date;
+      const val = i.value.trim();
+      // Nếu để trống → skip (không tạo record)
+      if (val === "") return;
+      const amount = Math.max(0, Number(val) || 0);
+      upserts.push({
+        meal_date: d,
+        amount,
+        note: noteByDate[d] || null,
+        created_by: state.profile.id,
+        updated_at: new Date().toISOString(),
+      });
+    });
+    if (!upserts.length) { toast("Không có gì để lưu", "err"); e.target.disabled = false; return; }
+    const { error } = await sb.from("biz_meal_costs").upsert(upserts, { onConflict: "meal_date" });
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    toast(`✓ Đã lưu ${upserts.length} ngày`, "ok");
+    closeModal(); bizAttendance();
   };
 }
 
@@ -3036,17 +3088,18 @@ async function bizProjects() {
     sb.from("biz_invoices").select("project_name,total"),
     sb.from("biz_expenses").select("project_id,amount,paid"),
     sb.from("biz_incomes").select("project_id,amount"),
-    sb.from("biz_attendance").select("transport,paid,status,meal_cost").eq("status", "approved"),
+    sb.from("biz_attendance").select("transport,paid,status").eq("status", "approved").eq("paid", true),
     getAttRates(),
     sb.from("profiles").select("id,full_name").eq("role", "leader"),
     sb.from("biz_bonuses").select("amount"),
   ]);
   const leaderNameById = {}; (leaderProfiles || []).forEach((l) => leaderNameById[l.id] = l.full_name);
-  // Tổng phụ cấp đi lại đã CK (chỉ tính buổi đã paid=true)
-  const allowancePaid = (attRows || []).filter(x => x.paid).reduce((s, x) =>
+  // Tổng phụ cấp đi lại đã CK
+  const allowancePaid = (attRows || []).reduce((s, x) =>
     s + (x.transport === "ca_nhan" ? (rates.ca_nhan || 0) : (rates.xe_om || 0)), 0);
-  // Tổng phụ cấp ăn/nước (admin đã chi, không phụ thuộc paid)
-  const mealTotal = (attRows || []).reduce((s, x) => s + Number(x.meal_cost || 0), 0);
+  // Tổng phụ cấp ăn/nước THEO NGÀY (từ bảng biz_meal_costs, admin chủ động nhập)
+  const { data: mealCostsRows } = await sb.from("biz_meal_costs").select("amount");
+  const mealTotal = (mealCostsRows || []).reduce((s, x) => s + Number(x.amount || 0), 0);
   // Tổng thưởng (RLS giới hạn ở admin, với accountant sẽ fail → bonuses = null)
   const totalBonus = (bonuses || []).reduce((s, x) => s + Number(x.amount || 0), 0);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi tải dự án: ${esc(error.message)}</div>`; return; }
@@ -3128,7 +3181,7 @@ async function bizProjects() {
       : `<div class="empty"><div class="em">📁</div><p>Chưa có dự án. Bấm "Tạo dự án".</p></div>`;
   bcontent().innerHTML = `
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
-      ${stat("Tổng báo giá", tQuote)}${stat("Tổng thu", tThu, "var(--green)")}${stat("Chưa thu", tChuaThu, tChuaThu > 0 ? "var(--amber)" : "var(--muted)", "= Tổng báo giá − Tổng thu")}${stat("Tổng chi", tChi, "var(--red)")}${stat("Phụ cấp đi lại", allowancePaid, "var(--red)", "Tổng phụ cấp đi lại đã CK cho leader (từ Chấm công).")}${stat("Phụ cấp ăn/nước", mealTotal, "var(--red)", "Tổng tiền admin chi mua nước / đồ ăn cho các buổi làm (nhập khi duyệt Chấm công).")}${stat("Thưởng", totalBonus, "var(--red)", "Tổng thưởng cho nhân viên (từ tab Thưởng). Trừ vào Lợi nhuận.")}${stat("Tổng lợi nhuận", tLN, tLN < 0 ? "var(--red)" : "var(--green)", "= Tổng thu − Tổng chi − Phụ cấp đi lại − Phụ cấp ăn/nước − Thưởng")}
+      ${stat("Tổng báo giá", tQuote)}${stat("Tổng thu", tThu, "var(--green)")}${stat("Chưa thu", tChuaThu, tChuaThu > 0 ? "var(--amber)" : "var(--muted)", "= Tổng báo giá − Tổng thu")}${stat("Tổng chi", tChi, "var(--red)")}${stat("Phụ cấp đi lại", allowancePaid, "var(--red)", "Tổng phụ cấp đi lại đã CK cho leader (từ Chấm công).")}${stat("Phụ cấp ăn/nước", mealTotal, "var(--red)", "Tổng tiền admin chi mua nước / đồ ăn cho các ngày làm việc (nhập ở tab Chấm công → 🍔 Phụ cấp ăn/nước).")}${stat("Thưởng", totalBonus, "var(--red)", "Tổng thưởng cho nhân viên (từ tab Thưởng). Trừ vào Lợi nhuận.")}${stat("Tổng lợi nhuận", tLN, tLN < 0 ? "var(--red)" : "var(--green)", "= Tổng thu − Tổng chi − Phụ cấp đi lại − Phụ cấp ăn/nước − Thưởng")}
     </div>
     <p class="meta" style="margin:0 0 6px">Số liệu tổng tính cho <b>tất cả dự án</b> (${allProjects.length}) · Danh sách bên dưới đang hiển thị <b>${filterLabel}</b>.</p>
     <div class="pill-row">
