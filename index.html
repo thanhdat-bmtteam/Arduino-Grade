@@ -3503,7 +3503,11 @@ async function openProductsModal(project) {
 
   const renderProducts = (products) => {
     if (!products || !products.length) {
-      return `<div class="empty"><div class="em">🤖</div><p>Dự án chưa có sản phẩm nào. Bấm "+ Thêm sản phẩm" để bắt đầu.</p></div>`;
+      return `<div class="empty"><div class="em">🤖</div>
+        <p>Dự án chưa có sản phẩm nào.</p>
+        <p class="meta" style="font-size:12px">💡 Nếu dự án chỉ có 1 sản phẩm chính, bấm "+ Thêm sản phẩm" → tên dự án sẽ được gợi ý sẵn (đã bỏ mã).</p>
+        <p class="meta" style="font-size:12px">💡 Nếu dự án có nhiều sản phẩm (VD: 12 xe robot của Robot chữa cháy), thêm từng cái.</p>
+      </div>`;
     }
     return products.map((p) => {
       const results = p.biz_competition_results || [];
@@ -3541,7 +3545,11 @@ async function openProductsModal(project) {
       ${renderProducts(productsList)}
     `;
     document.getElementById("pr-new").onclick = async () => {
-      const name = prompt("Tên sản phẩm (VD: Xe robot đội A, Hệ thống tưới tự động...):");
+      // Lấy tên dự án bỏ prefix mã (VD: "HTN08 - Thiết bị cảnh báo..." → "Thiết bị cảnh báo...")
+      // Chỉ prefill khi chưa có sản phẩm nào (dự án đơn sản phẩm)
+      const stripCode = (s) => (s || "").replace(/^[A-Za-z]{2,}\d+\s*[-–—:]\s*/, "").trim();
+      const defaultName = productsList.length === 0 ? stripCode(project.name) : "";
+      const name = prompt("Tên sản phẩm (VD: Xe robot đội A, Hệ thống tưới tự động...):", defaultName);
       if (!name || !name.trim()) return;
       const { error } = await sb.from("biz_products").insert({ project_id: project.id, name: name.trim(), created_by: state.profile.id });
       if (error) return toast("Lỗi: " + error.message, "err");
