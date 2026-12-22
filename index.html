@@ -3081,7 +3081,7 @@ async function bizProjects() {
           </div>
         </div></div>`;
   }).join("");
-  const stat = (label, val, color, hint) => `<div class="card" style="margin:0;flex:1;min-width:140px"><div class="meta">${label}${hint ? ` <span class="meta" title="${esc(hint)}" style="cursor:help">ⓘ</span>` : ""}</div><div style="font-size:1.15rem;font-weight:800;${color ? "color:" + color : ""}">${fmtVND(val)}</div></div>`;
+  const stat = (label, val, color, hint) => `<div class="card" style="margin:0;flex:1;min-width:170px;padding:10px 12px"><div class="meta" style="font-size:12px">${label}${hint ? ` <span class="meta" title="${esc(hint)}" style="cursor:help">ⓘ</span>` : ""}</div><div style="font-size:1.02rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${color ? "color:" + color : ""}" title="${fmtVND(val)}">${fmtVND(val)}</div></div>`;
   const tChuaThu = tQuote - tThu;
   const tLN = tThu - tChi - allowancePaid - totalBonus;
   const filterLabel = pjFilter === "done" ? "đã hoàn thành" : pjFilter === "all" ? "tất cả" : "đang chạy";
@@ -4502,7 +4502,6 @@ async function bizFinance() {
   bcontent().innerHTML = `
     <div class="pill-row" style="margin-bottom:12px">
       <button class="btn" id="fin-reconcile">⚖ Đối chiếu số dư</button>
-      <button class="btn secondary" id="fin-mail">📧 Gửi mail nhắc nhở hàng tháng</button>
       ${s.count_tx > 0 ? `<span class="meta" style="margin-left:auto;align-self:center">⏳ <b style="color:var(--red)">${fmtVND(s.out_amount)}</b> chưa giải trình (${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span>` : ""}
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px">
@@ -4569,64 +4568,6 @@ async function bizFinance() {
     };
   };
 
-  // ========== GỬI MAIL NHẮC NHỞ HÀNG THÁNG ==========
-  document.getElementById("fin-mail").onclick = () => {
-    const nowStr = new Date().toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
-    const monthLabel = new Date().toLocaleDateString("vi-VN", { month: "long", year: "numeric", timeZone: "Asia/Ho_Chi_Minh" });
-    const unexplainedList = (txs || []).filter(t => t.status === "pending").map(t =>
-      `• ${fmtDate(t.tx_time)} | ${t.direction === "out" ? "Chi" : "Thu"} ${fmtVND(t.amount)} | ${(t.description || "").slice(0, 60)}`
-    ).join("\n");
-    const subject = `[BMT Tech & Edu] Báo cáo tài chính ${monthLabel}`;
-    const body = `Chào anh,
-
-Dưới đây là báo cáo tài chính tự động cho ${monthLabel} (cập nhật ${nowStr}):
-
-📊 LỢI NHUẬN: ${fmtVND(profit)}
-🏦 LỢI NHUẬN ĐÃ RÚT: ${fmtVND(withdrawn)}
-💎 SỐ DƯ TÀI KHOẢN (hệ thống): ${fmtVND(accountBalance)}
-${actualMB != null ? `⚖ SỐ DƯ MB THỰC TẾ: ${fmtVND(actualMB)} (cập nhật ${fmtDate(lastSnap.snapshot_date)})
-   → Chênh lệch: ${diff > 0 ? "+" : ""}${fmtVND(diff)} ${Math.abs(diff) < 10000 ? "✓ Khớp" : "⚠ Cần kiểm tra"}` : "⚠ Chưa đối chiếu số dư MB thực tế tháng này."}
-
-⏳ GIAO DỊCH CHƯA GIẢI TRÌNH: ${s.count_tx} giao dịch, tổng ${fmtVND(s.out_amount)}${s.count_overdue > 0 ? ` (${s.count_overdue} QUÁ HẠN)` : ""}
-${unexplainedList ? "\n" + unexplainedList : ""}
-
-📌 Hành động cần làm:
-1. Vào app giải trình các giao dịch quá hạn
-2. Đối chiếu số dư MB app với hệ thống
-3. Rút lợi nhuận (nếu cần)
-
-Link app: ${window.location.origin}${window.location.pathname}
-
-— Gửi tự động từ hệ thống`;
-    const myEmail = state.profile.email || "";
-    showModal("📧 Gửi mail báo cáo tài chính tháng", `
-      <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
-        💡 Nội dung mail đã soạn sẵn với số liệu hiện tại. Bấm "Mở Mail" → mail client mặc định (Gmail/Outlook) sẽ mở với nội dung đã điền. Anh chỉ cần kiểm tra lại và bấm Gửi.
-      </div>
-      <div class="field"><label>Email nhận *</label>
-        <input id="mail-to" type="email" value="${esc(myEmail)}" placeholder="example@email.com"/></div>
-      <div class="field"><label>Tiêu đề</label>
-        <input id="mail-subject" value="${esc(subject)}"/></div>
-      <div class="field"><label>Nội dung</label>
-        <textarea id="mail-body" style="width:100%;min-height:280px;font-family:monospace;font-size:12px">${esc(body)}</textarea></div>
-      <p class="help">📌 <b>Setup gửi tự động hàng tháng</b>: Dùng <a href="https://cron-job.org" target="_blank">cron-job.org</a> (miễn phí) để gọi Supabase Edge Function mỗi ngày 1 hàng tháng. Setup sau nếu cần — hiện tại cứ gửi tay trước.</p>
-    `, `
-      <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
-      <button class="btn secondary" id="mail-copy">📋 Copy nội dung</button>
-      <button class="btn" id="mail-send">📧 Mở Mail</button>
-    `, "wide");
-    document.getElementById("mail-copy").onclick = () => {
-      const b = document.getElementById("mail-body").value;
-      navigator.clipboard.writeText(b).then(() => toast("Đã copy nội dung mail vào clipboard", "ok"));
-    };
-    document.getElementById("mail-send").onclick = () => {
-      const to = document.getElementById("mail-to").value.trim();
-      const subj = document.getElementById("mail-subject").value.trim();
-      const bod = document.getElementById("mail-body").value;
-      if (!to) return toast("Nhập email nhận", "err");
-      window.location.href = `mailto:${to}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(bod)}`;
-    };
-  };
 
   // ========== BỎ QUA giao dịch ==========
   on("[data-finig]", "click", async (e) => {
