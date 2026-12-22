@@ -2757,6 +2757,21 @@ async function openInvoiceModal(ex) {
       return { name: (g("name") || "").trim(), unit: (g("unit") || "").trim(), qty: Number(g("qty")) || 0, price: Number(g("price")) || 0 };
     }).filter((it) => it.name).map((it) => ({ ...it, amount: it.qty * it.price }));
     const total = items.reduce((s, it) => s + it.qty * it.price, 0);
+    // ===== CHECK KHO TRƯỚC KHI LƯU =====
+    try {
+      const nm = await stockNameMap();
+      const dNew = stockDeltasFromItems(items, nm);
+      const dOld = stockDeltasFromItems(ex.items || [], nm);
+      const dCombined = {};
+      Object.keys(dNew).forEach((k) => dCombined[k] = (dCombined[k] || 0) + dNew[k]);
+      Object.keys(dOld).forEach((k) => dCombined[k] = (dCombined[k] || 0) - dOld[k]);
+      const check = await checkStockShortage(dCombined);
+      if (!check.ok) {
+        showStockShortageModal(check.shortage);
+        return; // CHẶN không lưu
+      }
+    } catch (err) { console.error("stock check failed:", err); }
+
     const payload = { customer: document.getElementById("iv-customer").value.trim(), project_name: document.getElementById("iv-project").value.trim(), invoice_date: document.getElementById("iv-date").value || null, kind: "goc", markup: 0, items, note: document.getElementById("iv-note").value.trim(), total, updated_at: new Date().toISOString() };
     e.target.disabled = true;
     let res;
@@ -2772,7 +2787,7 @@ async function openInvoiceModal(ex) {
       Object.keys(dOld).forEach((k) => dCombined[k] = (dCombined[k] || 0) - dOld[k]);
       await applyStockDelta(dCombined);
     } catch (err) { console.error("stock update failed:", err); }
-    toast("Đã lưu hoá đơn", "ok"); closeModal(); bizInvoices();
+    toast("Đã lưu hoá đơn + trừ kho.", "ok"); closeModal(); bizInvoices();
   };
 }
 function invoiceDetail(iv) {
@@ -5357,6 +5372,58 @@ async function applyStockDelta(delta, opts) {
   if (warns.length && !(opts && opts.silent)) toast("⚠ Thiếu kho:\n" + warns.join("\n"), "err");
   return warns;
 }
+// CHECK kho TRƯỚC khi save: trả về { ok: bool, shortage: [{id,name,have,need,missing}] }
+// Chỉ check những item có delta > 0 (tức là XUẤT kho / trừ kho).
+async function checkStockShortage(delta) {
+  const ids = Object.keys(delta).filter((k) => delta[k] > 0);
+  if (!ids.length) return { ok: true, shortage: [] };
+  const [{ data: rows }, { data: names }] = await Promise.all([
+    sb.from("biz_stock").select("*").in("price_item_id", ids),
+    sb.from("biz_price_items").select("id,name,unit").in("id", ids),
+  ]);
+  const cur = {}; (rows || []).forEach((r) => cur[r.price_item_id] = Number(r.qty) || 0);
+  const info = {}; (names || []).forEach((p) => info[p.id] = p);
+  const shortage = [];
+  ids.forEach((id) => {
+    const have = cur[id] || 0;
+    const need = delta[id];
+    if (have < need) {
+      const p = info[id] || {};
+      shortage.push({ id, name: p.name || "(không tên)", unit: p.unit || "", have, need, missing: need - have });
+    }
+  });
+  return { ok: shortage.length === 0, shortage };
+}
+// Modal cảnh báo thiếu kho, CTA chuyển sang tab Kho
+function showStockShortageModal(shortage, onContinue) {
+  const rows = shortage.map((s) => `<tr>
+    <td>${esc(s.name)}</td>
+    <td style="text-align:center">${esc(s.unit)}</td>
+    <td style="text-align:right">${s.have}</td>
+    <td style="text-align:right">${s.need}</td>
+    <td style="text-align:right;color:var(--red);font-weight:700">${s.missing}</td>
+  </tr>`).join("");
+  showModal("⛔ Không đủ linh kiện trong kho", `
+    <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:10px;border-left:3px solid #d97706">
+      <b>Không thể xuất hoá đơn vì kho thiếu linh kiện.</b>
+      <p style="margin:4px 0 0;font-size:13px">Vào tab <b>Kho</b> → bấm "<b>➕ Nhập kho bổ sung</b>" để nhập đủ số lượng cần. Giá nhập sẽ được tính bình quân gia quyền.</p>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Linh kiện</th><th>ĐVT</th><th style="text-align:right">Có trong kho</th><th style="text-align:right">Cần xuất</th><th style="text-align:right">Thiếu</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <p class="help" style="margin-top:8px">💡 Sau khi nhập kho đủ, quay lại tạo hoá đơn lại.</p>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
+    <button class="btn" id="goto-stock">📦 Vào Kho nhập bổ sung</button>
+  `, "wide");
+  document.getElementById("goto-stock").onclick = () => {
+    closeModal();
+    // Chuyển state → tab Kho
+    state.params.btab = "stock";
+    render();
+  };
+}
 async function bizStock() {
   bcontent().innerHTML = loadingHTML();
   const [{ data: items, error }, { data: rows }] = await Promise.all([
@@ -5365,18 +5432,22 @@ async function bizStock() {
   ]);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi tải kho: ${esc(error.message)}</div>`; return; }
   const qty = {}; (rows || []).forEach((r) => qty[r.price_item_id] = Number(r.qty) || 0);
+  const avg = {}; (rows || []).forEach((r) => avg[r.price_item_id] = Number(r.avg_cost) || 0);
   const list = items || [];
   bcontent().innerHTML = `
     <div class="pill-row">
       <input id="st-q" placeholder="🔎 Tìm tên linh kiện…" style="max-width:280px"/>
+      <button class="btn success" id="st-addstock">➕ Nhập kho bổ sung</button>
       <button class="btn secondary" id="st-csv">⬇ Xuất CSV</button>
       <button class="btn" id="st-buy">🧾 Xuất phiếu nhập kho${(() => { const n = list.filter((p) => (qty[p.id] || 0) < 0).length; return n ? ` (${n})` : ""; })()}</button>
       <button class="btn secondary" id="st-audit">📋 Đối chiếu tháng này</button></div>
-    <p class="meta" style="margin:0 0 8px">Nguồn linh kiện lấy từ <b>Bảng giá</b> (loại "Linh kiện"). Gõ số vào ô để chỉnh tồn kho (bấm Enter/rời ô để lưu).</p>
-    <div class="table-wrap"><table><thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right;width:140px">Tồn kho</th></tr></thead>
-    <tbody id="st-body">${list.map((p) => { const v = qty[p.id] || 0; return `<tr data-name="${esc((p.name || "").toLowerCase())}">
+    <p class="meta" style="margin:0 0 8px">Nguồn linh kiện lấy từ <b>Bảng giá</b> (loại "Linh kiện"). Dùng "➕ Nhập kho bổ sung" để nhập mới (tự tính giá bình quân gia quyền). Chỉnh trực tiếp ô Tồn chỉ dành cho sửa lỗi.</p>
+    <div class="table-wrap"><table><thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right;width:140px">Tồn kho</th><th style="text-align:right;width:120px">Giá BQ/đv</th><th style="text-align:right;width:130px">Giá trị tồn</th></tr></thead>
+    <tbody id="st-body">${list.map((p) => { const v = qty[p.id] || 0; const a = avg[p.id] || 0; const val = v * a; return `<tr data-name="${esc((p.name || "").toLowerCase())}">
         <td>${esc(p.name)}</td><td>${esc(p.unit || "")}</td>
-        <td style="text-align:right"><input class="st-qty" data-id="${p.id}" data-prev="${v}" type="number" step="1" value="${v}" style="width:110px;text-align:right;${v < 0 ? "color:var(--red);font-weight:700" : ""}"/></td></tr>`; }).join("") || `<tr><td colspan="3" class="empty">Bảng giá chưa có mục "Linh kiện" nào.</td></tr>`}</tbody></table></div>`;
+        <td style="text-align:right"><input class="st-qty" data-id="${p.id}" data-prev="${v}" type="number" step="1" value="${v}" style="width:110px;text-align:right;${v < 0 ? "color:var(--red);font-weight:700" : ""}"/></td>
+        <td style="text-align:right">${a > 0 ? fmtVND(a) : '<span class="meta">—</span>'}</td>
+        <td style="text-align:right">${val > 0 ? `<b>${fmtVND(val)}</b>` : '<span class="meta">—</span>'}</td></tr>`; }).join("") || `<tr><td colspan="5" class="empty">Bảng giá chưa có mục "Linh kiện" nào.</td></tr>`}</tbody></table></div>`;
   const filter = () => {
     const q = document.getElementById("st-q").value.trim().toLowerCase();
     document.querySelectorAll("#st-body tr").forEach((tr) => { tr.style.display = !q || (tr.dataset.name || "").includes(q) ? "" : "none"; });
@@ -5389,6 +5460,7 @@ async function bizStock() {
   };
   document.getElementById("st-buy").onclick = () => openRestockModal(list, qty);
   document.getElementById("st-audit").onclick = () => openStockAuditModal(list, qty);
+  document.getElementById("st-addstock").onclick = () => openAddStockModal(list, qty);
   on(".st-qty", "change", async (e) => {
     const inp = e.currentTarget; const id = inp.dataset.id;
     const v = Number(inp.value); if (Number.isNaN(v)) { inp.value = inp.dataset.prev; return; }
@@ -5441,6 +5513,67 @@ async function openRestockModal(list, qty) {
     const picks = collect(); if (!picks.length) return toast("Chưa chọn mục nào", "err");
     printRestock(picks);
     if (document.getElementById("rs-apply").checked) applyRestock(picks);
+  };
+}
+
+/* ============================================================
+   NHẬP KHO BỔ SUNG (thủ công) — có weighted avg cost
+   ============================================================ */
+async function openAddStockModal(list, qtyMap) {
+  if (!list || !list.length) { toast("Bảng giá chưa có linh kiện nào", "err"); return; }
+  const optHTML = list.map((p) => `<option value="${p.id}" data-unit="${esc(p.unit || "")}">${esc(p.name)}${p.unit ? ` (${esc(p.unit)})` : ""} — Tồn: ${qtyMap[p.id] || 0}</option>`).join("");
+  showModal("➕ Nhập kho bổ sung", `
+    <div style="background:#ecfdf5;padding:10px;border-radius:6px;margin-bottom:12px;border-left:3px solid #10b981;font-size:13px">
+      💡 Dùng khi anh mua linh kiện từ shop, Shopee, Lazada... nhập vào kho với giá thực tế mua. Hệ thống tự tính <b>giá bình quân gia quyền</b> (weighted average cost).
+    </div>
+    <div id="add-stock-items"></div>
+    <button type="button" class="btn ghost sm" id="add-stock-more">+ Thêm linh kiện</button>
+    <div class="field" style="margin-top:12px"><label>Ghi chú (tuỳ chọn)</label>
+      <input id="add-stock-note" placeholder="VD: Mua Shopee shop XYZ ngày 22/12, chuyến hàng Hà Nội..."/></div>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button>
+    <button class="btn success" id="add-stock-save">💾 Lưu nhập kho</button>
+  `, "wide");
+
+  const container = document.getElementById("add-stock-items");
+  const addRow = () => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center";
+    row.innerHTML = `
+      <select class="as-item" style="flex:2"><option value="">— Chọn linh kiện —</option>${optHTML}</select>
+      <input type="number" class="as-qty" placeholder="SL" style="width:70px;text-align:right" min="1" value="1"/>
+      <input type="number" class="as-cost" placeholder="Đơn giá nhập" style="width:120px;text-align:right" min="0"/>
+      <button type="button" class="btn danger sm as-rm">✕</button>`;
+    row.querySelector(".as-rm").onclick = () => row.remove();
+    container.appendChild(row);
+  };
+  document.getElementById("add-stock-more").onclick = addRow;
+  addRow();
+
+  document.getElementById("add-stock-save").onclick = async (e) => {
+    const note = document.getElementById("add-stock-note").value.trim();
+    const rows = [...container.querySelectorAll("div")];
+    const picks = rows.map((r) => ({
+      item_id: r.querySelector(".as-item").value,
+      qty: Number(r.querySelector(".as-qty").value) || 0,
+      unit_cost: Number(r.querySelector(".as-cost").value) || 0,
+    })).filter((it) => it.item_id && it.qty > 0);
+    if (!picks.length) return toast("Nhập ít nhất 1 linh kiện + số lượng", "err");
+    e.target.disabled = true;
+    // Tạo stock_movements type='in' → trigger DB tự update biz_stock + avg cost
+    const movements = picks.map((p) => ({
+      price_item_id: p.item_id,
+      qty_change: p.qty,
+      movement_type: "in",
+      source: "manual_restock",
+      unit_cost: p.unit_cost || null,
+      note: note || "Nhập kho bổ sung thủ công",
+      created_by: state.profile.id,
+    }));
+    const { error } = await sb.from("biz_stock_movements").insert(movements);
+    if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    toast(`✓ Đã nhập ${picks.length} mặt hàng vào kho. Giá bình quân sẽ tự cập nhật.`, "ok");
+    closeModal(); bizStock();
   };
 }
 /* ============================================================
