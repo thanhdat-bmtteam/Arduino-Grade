@@ -3785,43 +3785,28 @@ async function bizReports() {
   // Sắp xếp giải theo rank cao → thấp
   const sortAwards = (awards) => Object.keys(awards).sort((a, b) => AWARD_RANK(b) - AWARD_RANK(a) || a.localeCompare(b));
 
+  // Chuẩn hoá tên giải để hiển thị gọn: "Giải Nhất" → "Nhất", "Khuyến khích" giữ nguyên
+  const shortAward = (a) => (a || "").replace(/^Giải\s+/i, "").trim();
+
   const compSections = Object.keys(stats).sort().map(compKey => {
     const comp = stats[compKey];
     const compName = comp._name;
-    const compResults = (results || []).filter(r => r.competition_key === compKey);
-    const compAwards = compResults.filter(r => AWARD_RANK(r.award) > 0).length;
-    const compProducts = new Set(compResults.map(r => r.product_id)).size;
 
-    const levelBlocks = LEVEL_ORDER.filter(lv => comp[lv]).map(lv => {
+    const levelLines = LEVEL_ORDER.filter(lv => comp[lv]).map(lv => {
       const byAw = comp[lv];
-      const nSP = new Set(Object.values(byAw).flat().map(r => r.product_id)).size;
-      const awardRows = sortAwards(byAw).map(aw => {
-        const items = byAw[aw];
-        const rank = AWARD_RANK(aw);
-        const iconMap = { 5: "🥇", 4: "🥈", 3: "🥉", 2: "🏅", 1: "🎖" };
-        const icon = iconMap[rank] || (rank === 0 ? "📋" : "");
-        const detail = items.map(r => {
-          const prod = prodById[r.product_id];
-          const proj = prod ? projById[prod.project_id] : null;
-          return `<li>${esc(prod ? prod.name : "(?)")}${proj ? ` <span class="meta">— ${esc(proj.name)}</span>` : ""}${r.round ? ` <span class="meta">[${esc(r.round)}]</span>` : ""}${r.note ? ` <span class="meta">(${esc(r.note)})</span>` : ""}</li>`;
-        }).join("");
-        return `<tr>
-          <td style="white-space:nowrap"><b>${icon} ${esc(aw)}</b></td>
-          <td style="text-align:center"><b>${items.length}</b></td>
-          <td><ul style="margin:0;padding-left:16px;font-size:12px">${detail}</ul></td>
-        </tr>`;
-      }).join("");
-      return `<div style="margin:8px 0 12px 12px;padding:8px;background:#f9fafb;border-left:3px solid #2563eb;border-radius:4px">
-        <div style="font-weight:600;font-size:14px;margin-bottom:6px">${LEVEL_LABELS[lv]} <span class="meta">— ${nSP} sản phẩm tham dự</span></div>
-        <table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Giải</th><th style="text-align:center;width:50px">SL</th><th style="text-align:left">Sản phẩm</th></tr></thead>
-          <tbody>${awardRows}</tbody></table>
+      // Gộp thành "X Nhất · Y Nhì · Z Ba..."
+      const parts = sortAwards(byAw).map(aw => {
+        const count = byAw[aw].length;
+        return `<b>${count}</b> ${esc(shortAward(aw))}`;
+      });
+      return `<div style="margin:4px 0;font-size:14px;padding-left:12px">
+        <b style="color:#2563eb">${LEVEL_LABELS[lv]}:</b> ${parts.join(" · ")}
       </div>`;
     }).join("");
 
-    return `<div style="margin-bottom:16px;border:1px solid #e5e7eb;border-radius:8px;padding:10px">
-      <h3 style="margin:0 0 4px;font-size:15px;color:#1f2937">🏆 ${esc(compName)}</h3>
-      <div class="meta" style="font-size:12px;margin-bottom:6px">${compProducts} sản phẩm tham dự · ${compAwards} giải</div>
-      ${levelBlocks}
+    return `<div style="margin-bottom:14px;border:1px solid #e5e7eb;border-radius:8px;padding:12px;background:#fff">
+      <h3 style="margin:0 0 6px;font-size:15px;color:#1f2937">🏆 ${esc(compName)}</h3>
+      ${levelLines}
     </div>`;
   }).join("") || `<div class="empty"><div class="em">📊</div><p>Chưa có kết quả thi nào cho năm ${year}. Vào tab Dự án → mở 1 dự án → "🤖 Sản phẩm & Thành tích" để nhập.</p></div>`;
 
