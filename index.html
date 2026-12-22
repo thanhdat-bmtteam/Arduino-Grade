@@ -1488,26 +1488,26 @@ async function openMealCostsModal(attRows, mealByDate) {
     const note = meal ? (meal.note || "") : "";
     const notEntered = !meal;
     return `<tr${notEntered ? ' style="background:#fef3c7"' : ''}>
-      <td>${fmtDate(d)}</td>
-      <td style="text-align:center">${info.leaders.size} người (${info.count} ca)</td>
-      <td style="text-align:right"><input type="number" class="meal-amt" data-date="${d}" value="${amount}" placeholder="0 = không mời" style="width:110px;text-align:right"/></td>
-      <td><input type="text" class="meal-note" data-date="${d}" value="${esc(note)}" placeholder="VD: Mua trà sữa + bánh mì" style="width:100%"/></td>
-      <td style="text-align:center">${notEntered ? '<span class="badge amber">Chưa nhập</span>' : '<span class="badge green">✓</span>'}</td>
+      <td style="white-space:nowrap">${fmtDate(d)}${notEntered ? '<div style="font-size:11px;color:#d97706;font-weight:600">⚠ Chưa nhập</div>' : '<div style="font-size:11px;color:#10b981">✓ Đã nhập</div>'}</td>
+      <td style="text-align:center;white-space:nowrap;font-size:12px">${info.leaders.size} người<br>${info.count} ca</td>
+      <td><input type="number" class="meal-amt" data-date="${d}" value="${amount}" placeholder="0" style="width:100%;text-align:right"/></td>
+      <td><input type="text" class="meal-note" data-date="${d}" value="${esc(note)}" placeholder="Trà sữa, bánh mì..." style="width:100%"/></td>
     </tr>`;
   }).join("");
 
   showModal("🍔 Phụ cấp ăn/nước theo ngày", `
-    <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
-      💡 Mỗi ngày có chấm công là 1 dòng. Nhập tổng tiền admin đã chi mua nước / đồ ăn cho cả ngày đó (bao nhiêu người cùng mời cũng cho 1 khoản chung). <b>0 = ngày đó không mời</b>. Ngày <span style="background:#fef3c7;padding:1px 6px;border-radius:3px">vàng</span> là chưa nhập.
+    <div style="background:#eff6ff;padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:12px">
+      💡 Mỗi ngày có chấm công = 1 dòng. Nhập tổng tiền admin đã chi mua nước / đồ ăn cho cả ngày (bao nhiêu người cũng cho 1 khoản). <b>0 = không mời</b>. Ngày <span style="background:#fef3c7;padding:1px 6px;border-radius:3px">vàng</span> = chưa nhập.
     </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Ngày</th><th style="text-align:center">Chấm công</th><th style="text-align:right">Tiền chi (đ)</th><th>Ghi chú</th><th style="text-align:center">Trạng thái</th></tr></thead>
+    <style>#meal-tbl th,#meal-tbl td{padding:6px 8px}#meal-tbl input{padding:5px 8px;font-size:13px;box-sizing:border-box}</style>
+    <div class="table-wrap"><table id="meal-tbl" style="font-size:13px">
+      <thead><tr><th>Ngày</th><th style="text-align:center">CC</th><th style="text-align:right;min-width:100px">Tiền (đ)</th><th style="min-width:140px">Ghi chú</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
   `, `
     <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
     <button class="btn" id="meal-save">💾 Lưu tất cả</button>
-  `, "wide");
+  `, "lg");
 
   document.getElementById("meal-save").onclick = async (e) => {
     e.target.disabled = true;
