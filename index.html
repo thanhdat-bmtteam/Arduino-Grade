@@ -3038,7 +3038,13 @@ async function bizProjects() {
     : !p.completed_at
   );
 
+  // Tính stat tổng cho TẤT CẢ dự án (không phụ thuộc bộ lọc)
   let tQuote = 0, tThu = 0, tChi = 0;
+  allProjects.forEach((p) => {
+    tQuote += Number(p.quote || 0);
+    tThu += thuBy[p.id] || 0;
+    tChi += (invBy[(p.name || "").trim()] || 0) + (expPaidBy[p.id] || 0);
+  });
   const pmap = {};
   const cards = shown.map((p) => {
     pmap[p.id] = p;
@@ -3046,7 +3052,6 @@ async function bizProjects() {
     const chiDa = (invBy[(p.name || "").trim()] || 0) + (expPaidBy[p.id] || 0);
     const chiNo = expUnpaidBy[p.id] || 0;
     const ln = thu - chiDa;
-    tQuote += Number(p.quote || 0); tThu += thu; tChi += chiDa;
     // Điều kiện hoàn thành: LN >= 0 (hoà vốn hoặc có lãi) VÀ đã CK hết cho NV (chiNo = 0)
     const canComplete = ln >= 0 && chiNo === 0;
     const blockReason = !canComplete
@@ -3086,50 +3091,11 @@ async function bizProjects() {
     : pjFilter === "done"
       ? `<div class="empty"><div class="em">📭</div><p>Chưa có dự án nào được đánh dấu hoàn thành.</p></div>`
       : `<div class="empty"><div class="em">📁</div><p>Chưa có dự án. Bấm "Tạo dự án".</p></div>`;
-  // === Load dữ liệu đối chiếu TK (nếu đã có bảng giải trình) ===
-  let withdrawn = 0, advanceRemaining = 0, actualBank = null, snapDate = null;
-  try {
-    const [{ data: finSum }, { data: lastSnap }] = await Promise.all([
-      sb.from("v_finance_summary").select("total_withdrawal,advance_remaining").single(),
-      sb.from("biz_balance_snapshots").select("*").order("snapshot_date", { ascending: false }).limit(1).maybeSingle(),
-    ]);
-    if (finSum) { withdrawn = Number(finSum.total_withdrawal) || 0; advanceRemaining = Number(finSum.advance_remaining) || 0; }
-    if (lastSnap) { actualBank = Number(lastSnap.actual_balance); snapDate = lastSnap.snapshot_date; }
-  } catch(e) { /* chưa cài giải trình → bỏ qua */ }
-  const lnChuaRut = tLN - withdrawn;
-  const expectedBank = lnChuaRut + advanceRemaining;
-  const diff = actualBank != null ? actualBank - expectedBank : null;
-  const diffBig = diff != null && Math.abs(diff) >= 10000;
-
   bcontent().innerHTML = `
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
       ${stat("Tổng báo giá", tQuote)}${stat("Tổng thu", tThu, "var(--green)")}${stat("Chưa thu", tChuaThu, tChuaThu > 0 ? "var(--amber)" : "var(--muted)", "= Tổng báo giá − Tổng thu")}${stat("Tổng chi", tChi, "var(--red)")}${stat("Phụ cấp đã CK", allowancePaid, "var(--red)", "Tổng phụ cấp đã chuyển khoản cho leader (từ Chấm công).")}${stat("Thưởng", totalBonus, "var(--red)", "Tổng thưởng cho nhân viên (từ tab Thưởng). Trừ vào Lợi nhuận.")}${stat("Tổng lợi nhuận", tLN, tLN < 0 ? "var(--red)" : "var(--green)", "= Tổng thu − Tổng chi − Phụ cấp đã CK − Thưởng")}
     </div>
-    ${actualBank != null ? `
-    <div class="card" style="margin-bottom:12px;padding:12px;background:${diffBig ? '#fef3c7' : '#ecfdf5'};border-left:4px solid ${diffBig ? '#d97706' : '#10b981'}">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:12px">
-        <div>
-          <div style="font-size:13px;font-weight:600;margin-bottom:4px">⚖ Đối chiếu Lợi nhuận ↔ TK ngân hàng ${snapDate ? `<span class="meta">(cập nhật ${fmtDate(snapDate)})</span>` : ""}</div>
-          <div style="font-size:13px;line-height:1.7">
-            Lợi nhuận: <b>${fmtVND(tLN)}</b> − Đã rút: <b style="color:var(--blue)">${fmtVND(withdrawn)}</b> + Tạm ứng còn: <b style="color:var(--amber)">${fmtVND(advanceRemaining)}</b> = Số dư nên có: <b>${fmtVND(expectedBank)}</b><br>
-            Số dư MB thực tế: <b>${fmtVND(actualBank)}</b> → Chênh: <b style="color:${diffBig ? 'var(--amber)' : 'var(--green)'};font-size:16px">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
-          </div>
-          ${diffBig ? `<div class="meta" style="margin-top:6px;color:#92400e">
-            ${diff > 0
-              ? `💡 <b>Dư ra ${fmtVND(diff)}</b>: có thu/tạm ứng chưa giải trình, hoặc đã nhập Thu tay nhưng chưa có giao dịch NH tương ứng.`
-              : `💡 <b>Thiếu đi ${fmtVND(-diff)}</b>: có chi chưa giải trình, hoặc chi tiền mặt đã nhập mà chưa phản ánh vào TK. Vào tab <b>Giải trình</b> kiểm tra giao dịch "Chờ giải trình".`}
-          </div>` : `<div class="meta" style="margin-top:4px;color:#047857">✓ Số liệu khớp với ngân hàng. Mọi giao dịch đã được giải trình đầy đủ.</div>`}
-        </div>
-        <button class="btn sm" id="pj-reconcile">🔄 Cập nhật số dư MB</button>
-      </div>
-    </div>` : `
-    <div class="card" style="margin-bottom:12px;padding:10px;background:#f3f4f6">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-        <div class="meta" style="font-size:13px">⚖ Chưa đối chiếu với số dư MB. Lợi nhuận <b>${fmtVND(tLN)}</b> cần so sánh với TK thực để phát hiện chênh lệch.</div>
-        <button class="btn sm" id="pj-reconcile">⚖ Đối chiếu số dư MB</button>
-      </div>
-    </div>`}
-    <p class="meta" style="margin:0 0 6px">Đang xem <b>${filterLabel}</b> · Số liệu tổng chỉ tính các dự án đang hiển thị (riêng Phụ cấp đã CK là tổng toàn hệ thống).</p>
+    <p class="meta" style="margin:0 0 6px">Số liệu tổng tính cho <b>tất cả dự án</b> (${allProjects.length}) · Danh sách bên dưới đang hiển thị <b>${filterLabel}</b>.</p>
     <div class="pill-row">
       <button class="btn" id="pj-new">＋ Tạo dự án</button>
       <button class="btn secondary" id="pj-stats">📊 Thống kê</button>
@@ -3141,39 +3107,6 @@ async function bizProjects() {
     </div>
     ${cards || emptyMsg}`;
   document.getElementById("pj-new").onclick = () => openProjectModal();
-  const recBtn = document.getElementById("pj-reconcile");
-  if (recBtn) recBtn.onclick = () => {
-    const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
-    showModal("Cập nhật số dư MB thực tế", `
-      <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
-        💡 Mở MB Bank app → copy số dư HIỆN TẠI → dán vào đây.<br>
-        Hệ thống sẽ so với <b>${fmtVND(expectedBank)}</b> (Lợi nhuận chưa rút + Tạm ứng còn) để phát hiện chênh lệch.
-      </div>
-      <div class="field"><label>Ngày đối chiếu</label>
-        <input id="rec-date" type="date" value="${todayStr}"/></div>
-      <div class="field"><label>Số dư thực tế trên MB (đ) *</label>
-        <input id="rec-actual" type="number" placeholder="VD: 7000000" value="${actualBank || ''}"/></div>
-      <div class="field"><label>Ghi chú</label>
-        <input id="rec-note" placeholder="VD: Kiểm cuối tháng 12"/></div>
-    `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="rec-save">Lưu đối chiếu</button>`);
-    document.getElementById("rec-save").onclick = async (e) => {
-      const actual = Number(document.getElementById("rec-actual").value) || 0;
-      if (!actual) return toast("Nhập số dư thực tế", "err");
-      e.target.disabled = true;
-      const diffVal = actual - expectedBank;
-      const { error } = await sb.from("biz_balance_snapshots").insert({
-        snapshot_date: document.getElementById("rec-date").value,
-        actual_balance: actual,
-        system_balance: expectedBank,
-        diff: diffVal,
-        note: document.getElementById("rec-note").value.trim() || null,
-        created_by: state.profile.id,
-      });
-      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-      toast(Math.abs(diffVal) < 10000 ? "✓ Khớp hoàn toàn" : `⚠ Lệch ${fmtVND(diffVal)}`, Math.abs(diffVal) < 10000 ? "ok" : "warn");
-      closeModal(); bizProjects();
-    };
-  };
   document.getElementById("pj-stats").onclick = () => openProjectStatsModal();
   document.getElementById("pj-filter").onchange = (e) => { state.params.pj_filter = e.target.value; bizProjects(); };
   on("[data-pjed]", "click", (e) => openProjectModal(pmap[e.currentTarget.dataset.pjed]), bcontent());
@@ -4498,12 +4431,20 @@ async function bizEmployees() {
    ============================================================ */
 async function bizFinance() {
   bcontent().innerHTML = loadingHTML();
-  const [{ data: txs, error }, { data: summary }, { data: items }, { data: projects }, { data: leaders }] = await Promise.all([
+  const [{ data: txs, error }, { data: summary }, { data: items }, { data: projects }, { data: leaders },
+         { data: pjInvoices }, { data: pjExpenses }, { data: pjIncomes }, { data: attRows }, { data: bonuses }, ratesRow] = await Promise.all([
     sb.from("biz_bank_transactions").select("*,biz_explanations(*)").order("tx_time", { ascending: false }).limit(100),
     sb.from("v_unexplained_fund").select("*").single(),
     sb.from("biz_price_items").select("id,name,unit,category,price").in("category", ["item", "service"]).order("category").order("name"),
     sb.from("biz_projects").select("id,name,customer_name").order("name"),
     sb.from("profiles").select("id,full_name,email").eq("role", "leader").order("full_name"),
+    // Thêm để tính Lợi nhuận giống tab Dự án
+    sb.from("biz_invoices").select("project_name,total"),
+    sb.from("biz_expenses").select("project_id,amount,paid"),
+    sb.from("biz_incomes").select("project_id,amount"),
+    sb.from("biz_attendance").select("transport,paid,status").eq("status", "approved").eq("paid", true),
+    sb.from("biz_bonuses").select("amount"),
+    sb.from("biz_settings").select("value").eq("key", "att_rates").maybeSingle(),
   ]);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}. Có thể chưa chạy schema SQL — xem file 1-schema.sql.</div>`; return; }
   const s = summary || { out_amount: 0, in_amount: 0, count_tx: 0, count_overdue: 0 };
@@ -4533,67 +4474,76 @@ async function bizFinance() {
       </td></tr>`;
   }).join("");
 
-  // Load summary đối chiếu
-  const { data: finSum } = await sb.from("v_finance_summary").select("*").single();
-  const fs = finSum || { total_income: 0, total_expense: 0, total_withdrawal: 0, advance_remaining: 0, total_in: 0, total_out: 0 };
-  const profit = Number(fs.total_income) - Number(fs.total_expense);
-  const withdrawn = Number(fs.total_withdrawal);
-  const profitRemaining = profit - withdrawn;        // Lợi nhuận chưa rút = vẫn trong TK
-  const expectedBalance = profitRemaining + Number(fs.advance_remaining); // Số dư nên có
-  const systemBalance = Number(fs.total_in) - Number(fs.total_out);       // Số dư thực tế hệ thống tính (phải khớp expected)
-  // Load snapshot số dư mới nhất
+  // ===== Tính LỢI NHUẬN giống tab Dự án (= Thu - Chi - Phụ cấp - Thưởng) =====
+  const rates = (ratesRow && ratesRow.data && ratesRow.data.value) || { ca_nhan: 0, xe_om: 0 };
+  const allowancePaid = (attRows || []).reduce((sum, x) =>
+    sum + (x.transport === "ca_nhan" ? (rates.ca_nhan || 0) : (rates.xe_om || 0)), 0);
+  const totalBonus = (bonuses || []).reduce((sum, x) => sum + Number(x.amount || 0), 0);
+  const invBy = {};
+  (pjInvoices || []).forEach((iv) => { const k = (iv.project_name || "").trim(); if (k) invBy[k] = (invBy[k] || 0) + Number(iv.total || 0); });
+  const expPaidBy = {};
+  (pjExpenses || []).forEach((x) => { if (x.paid) expPaidBy[x.project_id] = (expPaidBy[x.project_id] || 0) + Number(x.amount || 0); });
+  const thuBy = {};
+  (pjIncomes || []).forEach((x) => { thuBy[x.project_id] = (thuBy[x.project_id] || 0) + Number(x.amount || 0); });
+  const tThu = (projects || []).reduce((s, p) => s + (thuBy[p.id] || 0), 0);
+  const tChi = (projects || []).reduce((s, p) => s + ((invBy[(p.name || "").trim()] || 0) + (expPaidBy[p.id] || 0)), 0);
+  const profit = tThu - tChi - allowancePaid - totalBonus;
+
+  // ===== Load các khoản đã rút LN + snapshot MB =====
+  const { data: finSum } = await sb.from("v_finance_summary").select("total_withdrawal").maybeSingle();
+  const withdrawn = Number((finSum && finSum.total_withdrawal) || 0);
+  const accountBalance = profit - withdrawn;  // Số dư TK theo công thức user
+
   const { data: lastSnap } = await sb.from("biz_balance_snapshots").select("*").order("snapshot_date", { ascending: false }).limit(1).maybeSingle();
-  const diff = lastSnap ? Number(lastSnap.actual_balance) - systemBalance : null;
+  const actualMB = lastSnap ? Number(lastSnap.actual_balance) : null;
+  const diff = actualMB != null ? actualMB - accountBalance : null;
+  const diffBig = diff != null && Math.abs(diff) >= 10000;
 
   bcontent().innerHTML = `
-    <div class="card" style="margin-bottom:12px">
-      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:baseline">
-        <div><div class="meta">Chưa giải trình</div><b style="font-size:20px;color:var(--red)">${fmtVND(s.out_amount)}</b> <span class="meta">(${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span></div>
-        <div style="margin-left:auto;display:flex;gap:6px">
-          <button class="btn secondary sm" id="fin-reconcile">⚖ Đối chiếu số dư</button>
-          <button class="btn sm" id="fin-new">+ Nhập giao dịch tay</button>
-        </div>
+    <div class="pill-row" style="margin-bottom:12px">
+      <button class="btn" id="fin-reconcile">⚖ Đối chiếu số dư</button>
+      <button class="btn secondary" id="fin-mail">📧 Gửi mail nhắc nhở hàng tháng</button>
+      ${s.count_tx > 0 ? `<span class="meta" style="margin-left:auto;align-self:center">⏳ <b style="color:var(--red)">${fmtVND(s.out_amount)}</b> chưa giải trình (${s.count_tx} giao dịch${s.count_overdue > 0 ? `, <b style="color:var(--red)">${s.count_overdue} quá hạn</b>` : ""})</span>` : ""}
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px">
+      <div class="card" style="margin:0;padding:12px">
+        <div class="meta" style="font-size:12px">📊 Lợi nhuận</div>
+        <b style="font-size:18px;color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profit)}</b>
+        <div class="meta" style="font-size:11px;margin-top:2px">Từ tab Dự án: Thu − Chi − Phụ cấp − Thưởng</div>
       </div>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px">
-      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💰 Tổng thu DA</div><b style="color:var(--green)">${fmtVND(fs.total_income)}</b></div>
-      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">💸 Tổng chi</div><b style="color:var(--red)">${fmtVND(fs.total_expense)}</b></div>
-      <div class="card" style="margin:0;padding:10px"><div class="meta" style="font-size:11px">📊 Lợi nhuận</div><b style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profit)}</b></div>
-      <div class="card" style="margin:0;padding:10px" title="Chủ DN đã rút ra chi tiêu cá nhân"><div class="meta" style="font-size:11px">🏦 Đã rút LN</div><b style="color:var(--blue)">${fmtVND(withdrawn)}</b></div>
-      <div class="card" style="margin:0;padding:10px" title="Lợi nhuận còn chưa rút, đang nằm trong TK"><div class="meta" style="font-size:11px">💎 LN chưa rút</div><b style="color:${profitRemaining >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(profitRemaining)}</b></div>
-      <div class="card" style="margin:0;padding:10px" title="Khách tạm ứng - đã chi hộ"><div class="meta" style="font-size:11px">📥 Tạm ứng còn</div><b style="color:var(--amber)">${fmtVND(fs.advance_remaining)}</b></div>
-    </div>
-    <div class="card" style="margin-bottom:12px;padding:12px;background:${Math.abs(systemBalance - expectedBalance) < 10000 ? '#ecfdf5' : '#fef3c7'};border-left:4px solid ${Math.abs(systemBalance - expectedBalance) < 10000 ? '#10b981' : '#d97706'}">
-      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between">
-        <div>
-          <div class="meta" style="font-size:12px">🧮 Công thức đối chiếu nội bộ</div>
-          <div style="font-size:13px"><b>${fmtVND(profitRemaining)}</b> (LN chưa rút) + <b>${fmtVND(fs.advance_remaining)}</b> (Tạm ứng còn) = <b style="color:${Math.abs(systemBalance - expectedBalance) < 10000 ? 'var(--green)' : 'var(--amber)'}">${fmtVND(expectedBalance)}</b></div>
-          <div class="meta" style="font-size:12px;margin-top:2px">Số dư hệ thống (từ giao dịch): <b>${fmtVND(systemBalance)}</b>${Math.abs(systemBalance - expectedBalance) >= 10000 ? ` · ⚠ Lệch <b>${fmtVND(systemBalance - expectedBalance)}</b> — có giao dịch chưa giải trình hoặc nhầm loại` : ' · ✓ Khớp'}</div>
-        </div>
-        ${lastSnap ? `<div style="text-align:right">
-          <div class="meta" style="font-size:12px">⚖ Đối chiếu MB thực (${fmtDate(lastSnap.snapshot_date)})</div>
-          <b style="color:${Math.abs(diff) > 10000 ? 'var(--amber)' : 'var(--green)'};font-size:16px">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
-        </div>` : ""}
+      <div class="card" style="margin:0;padding:12px">
+        <div class="meta" style="font-size:12px">🏦 Lợi nhuận đã rút</div>
+        <b style="font-size:18px;color:var(--blue)">${fmtVND(withdrawn)}</b>
+        <div class="meta" style="font-size:11px;margin-top:2px">Giải trình "Rút lợi nhuận"</div>
+      </div>
+      <div class="card" style="margin:0;padding:12px">
+        <div class="meta" style="font-size:12px">💎 Số dư Tài khoản</div>
+        <b style="font-size:18px;color:${accountBalance >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtVND(accountBalance)}</b>
+        <div class="meta" style="font-size:11px;margin-top:2px">= Lợi nhuận − Đã rút</div>
+      </div>
+      <div class="card" style="margin:0;padding:12px;${actualMB != null ? `background:${diffBig ? '#fef3c7' : '#ecfdf5'};border-left:3px solid ${diffBig ? '#d97706' : '#10b981'}` : ''}">
+        <div class="meta" style="font-size:12px">⚖ Chênh lệch số dư</div>
+        ${actualMB != null
+          ? `<b style="font-size:18px;color:${diffBig ? 'var(--amber)' : 'var(--green)'}">${diff > 0 ? "+" : ""}${fmtVND(diff)}</b>
+             <div class="meta" style="font-size:11px;margin-top:2px">MB thực tế ${fmtVND(actualMB)} vs TK ${fmtVND(accountBalance)}<br>(cập nhật ${fmtDate(lastSnap.snapshot_date)})</div>`
+          : `<b style="font-size:16px;color:var(--muted)">Chưa đối chiếu</b>
+             <div class="meta" style="font-size:11px;margin-top:2px">Bấm "⚖ Đối chiếu số dư" để nhập số dư MB thực tế</div>`}
       </div>
     </div>
     <div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chiều</th><th style="text-align:right">Số tiền</th><th>Mô tả</th><th>Trạng thái</th><th></th></tr></thead>
-    <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào. Bấm "+ Nhập giao dịch tay" để test, hoặc chờ SePay webhook (Pha 2).</td></tr>`}</tbody></table></div>`;
+    <tbody>${trows || `<tr><td colspan="6" class="empty">Chưa có giao dịch nào.</td></tr>`}</tbody></table></div>`;
 
   // ========== ĐỐI CHIẾU SỐ DƯ ==========
   document.getElementById("fin-reconcile").onclick = () => {
     const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
     showModal("Đối chiếu số dư TK", `
       <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
-        💡 Mở app MB Bank → xem số dư thực tế → nhập vào đây. Hệ thống sẽ so với số dư tính được → báo lệch nếu có.
-      </div>
-      <div class="card" style="margin:0 0 10px;padding:10px;background:#f3f4f6">
-        <div><b>Số dư hệ thống tính:</b> <span style="color:var(--blue);font-weight:700">${fmtVND(systemBalance)}</span></div>
-        <div class="meta">= Tổng tiền vào ${fmtVND(fs.total_in)} - Tổng tiền ra ${fmtVND(fs.total_out)}</div>
+        💡 Mở app MB Bank → xem số dư HIỆN TẠI → nhập vào đây. Hệ thống sẽ so với <b>${fmtVND(accountBalance)}</b> (Số dư TK theo hệ thống) → báo lệch nếu có.
       </div>
       <div class="field"><label>Ngày đối chiếu</label>
         <input id="rec-date" type="date" value="${todayStr}"/></div>
       <div class="field"><label>Số dư thực tế trên MB app (đ) *</label>
-        <input id="rec-actual" type="number" placeholder="VD: 5000000"/></div>
+        <input id="rec-actual" type="number" placeholder="VD: 7000000" value="${actualMB || ''}"/></div>
       <div class="field"><label>Ghi chú</label>
         <input id="rec-note" placeholder="VD: Kiểm cuối tháng 12"/></div>
     `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="rec-save">Lưu đối chiếu</button>`);
@@ -4601,11 +4551,11 @@ async function bizFinance() {
       const actual = Number(document.getElementById("rec-actual").value) || 0;
       if (!actual) return toast("Nhập số dư thực tế", "err");
       e.target.disabled = true;
-      const diffVal = actual - systemBalance;
+      const diffVal = actual - accountBalance;
       const { error } = await sb.from("biz_balance_snapshots").insert({
         snapshot_date: document.getElementById("rec-date").value,
         actual_balance: actual,
-        system_balance: systemBalance,
+        system_balance: accountBalance,
         diff: diffVal,
         note: document.getElementById("rec-note").value.trim() || null,
         created_by: state.profile.id,
@@ -4619,35 +4569,62 @@ async function bizFinance() {
     };
   };
 
-  // ========== NHẬP GIAO DỊCH TAY ==========
-  document.getElementById("fin-new").onclick = () => {
-    showModal("Nhập giao dịch tay", `
-      <p class="help" style="margin-bottom:10px">Dùng khi mua tiền mặt hoặc SePay chưa push giao dịch về kịp. Giao dịch MB/BIDV qua ngân hàng → auto về app, không cần nhập tay.</p>
-      <div class="field"><label>Thời gian giao dịch</label>
-        <input id="fn-time" type="datetime-local" value="${toLocalInput(new Date().toISOString())}"/></div>
-      <div class="field"><label>Chiều</label>
-        <select id="fn-dir"><option value="out">💸 Ra (chi tiền)</option><option value="in">💰 Vào (thu tiền)</option></select></div>
-      <div class="field"><label>Số tiền (VNĐ)</label>
-        <input id="fn-amt" type="number" placeholder="VD: 450000"/></div>
-      <div class="field"><label>Mô tả / Nội dung CK</label>
-        <input id="fn-desc" placeholder="VD: Mua ESP32 shop Nhật Tảo"/></div>
-      <p class="help">Giao dịch này sẽ cần giải trình trong 48h.</p>
-    `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="fn-save">Tạo giao dịch</button>`);
+  // ========== GỬI MAIL NHẮC NHỞ HÀNG THÁNG ==========
+  document.getElementById("fin-mail").onclick = () => {
+    const nowStr = new Date().toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+    const monthLabel = new Date().toLocaleDateString("vi-VN", { month: "long", year: "numeric", timeZone: "Asia/Ho_Chi_Minh" });
+    const unexplainedList = (txs || []).filter(t => t.status === "pending").map(t =>
+      `• ${fmtDate(t.tx_time)} | ${t.direction === "out" ? "Chi" : "Thu"} ${fmtVND(t.amount)} | ${(t.description || "").slice(0, 60)}`
+    ).join("\n");
+    const subject = `[BMT Tech & Edu] Báo cáo tài chính ${monthLabel}`;
+    const body = `Chào anh,
 
-    document.getElementById("fn-save").onclick = async (e) => {
-      const amt = Number(document.getElementById("fn-amt").value) || 0;
-      if (!amt) return toast("Nhập số tiền", "err");
-      e.target.disabled = true;
-      const { error } = await sb.from("biz_bank_transactions").insert({
-        tx_time: new Date(document.getElementById("fn-time").value).toISOString(),
-        amount: amt,
-        direction: document.getElementById("fn-dir").value,
-        description: document.getElementById("fn-desc").value.trim(),
-        source: "manual",
-        bank: "BIDV",
-      });
-      if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-      toast("Đã tạo giao dịch chờ giải trình", "ok"); closeModal(); bizFinance();
+Dưới đây là báo cáo tài chính tự động cho ${monthLabel} (cập nhật ${nowStr}):
+
+📊 LỢI NHUẬN: ${fmtVND(profit)}
+🏦 LỢI NHUẬN ĐÃ RÚT: ${fmtVND(withdrawn)}
+💎 SỐ DƯ TÀI KHOẢN (hệ thống): ${fmtVND(accountBalance)}
+${actualMB != null ? `⚖ SỐ DƯ MB THỰC TẾ: ${fmtVND(actualMB)} (cập nhật ${fmtDate(lastSnap.snapshot_date)})
+   → Chênh lệch: ${diff > 0 ? "+" : ""}${fmtVND(diff)} ${Math.abs(diff) < 10000 ? "✓ Khớp" : "⚠ Cần kiểm tra"}` : "⚠ Chưa đối chiếu số dư MB thực tế tháng này."}
+
+⏳ GIAO DỊCH CHƯA GIẢI TRÌNH: ${s.count_tx} giao dịch, tổng ${fmtVND(s.out_amount)}${s.count_overdue > 0 ? ` (${s.count_overdue} QUÁ HẠN)` : ""}
+${unexplainedList ? "\n" + unexplainedList : ""}
+
+📌 Hành động cần làm:
+1. Vào app giải trình các giao dịch quá hạn
+2. Đối chiếu số dư MB app với hệ thống
+3. Rút lợi nhuận (nếu cần)
+
+Link app: ${window.location.origin}${window.location.pathname}
+
+— Gửi tự động từ hệ thống`;
+    const myEmail = state.profile.email || "";
+    showModal("📧 Gửi mail báo cáo tài chính tháng", `
+      <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:10px;font-size:13px">
+        💡 Nội dung mail đã soạn sẵn với số liệu hiện tại. Bấm "Mở Mail" → mail client mặc định (Gmail/Outlook) sẽ mở với nội dung đã điền. Anh chỉ cần kiểm tra lại và bấm Gửi.
+      </div>
+      <div class="field"><label>Email nhận *</label>
+        <input id="mail-to" type="email" value="${esc(myEmail)}" placeholder="example@email.com"/></div>
+      <div class="field"><label>Tiêu đề</label>
+        <input id="mail-subject" value="${esc(subject)}"/></div>
+      <div class="field"><label>Nội dung</label>
+        <textarea id="mail-body" style="width:100%;min-height:280px;font-family:monospace;font-size:12px">${esc(body)}</textarea></div>
+      <p class="help">📌 <b>Setup gửi tự động hàng tháng</b>: Dùng <a href="https://cron-job.org" target="_blank">cron-job.org</a> (miễn phí) để gọi Supabase Edge Function mỗi ngày 1 hàng tháng. Setup sau nếu cần — hiện tại cứ gửi tay trước.</p>
+    `, `
+      <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
+      <button class="btn secondary" id="mail-copy">📋 Copy nội dung</button>
+      <button class="btn" id="mail-send">📧 Mở Mail</button>
+    `, "wide");
+    document.getElementById("mail-copy").onclick = () => {
+      const b = document.getElementById("mail-body").value;
+      navigator.clipboard.writeText(b).then(() => toast("Đã copy nội dung mail vào clipboard", "ok"));
+    };
+    document.getElementById("mail-send").onclick = () => {
+      const to = document.getElementById("mail-to").value.trim();
+      const subj = document.getElementById("mail-subject").value.trim();
+      const bod = document.getElementById("mail-body").value;
+      if (!to) return toast("Nhập email nhận", "err");
+      window.location.href = `mailto:${to}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(bod)}`;
     };
   };
 
