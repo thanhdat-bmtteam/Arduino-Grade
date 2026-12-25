@@ -8485,7 +8485,7 @@ async function openStockRequestModal(items, qtyMap) {
     <h3 style="font-size:14px;margin:12px 0 4px">Linh kiện cần xuất</h3>
     <div id="sr-items"></div>
     <button type="button" class="btn ghost sm" id="sr-additem">+ Thêm linh kiện</button>
-    <p class="help" style="margin-top:6px">Chọn linh kiện + số lượng. Hệ thống chặn nếu số lượng vượt tồn kho hiện tại.</p>
+    <p class="help" style="margin-top:6px">Chọn linh kiện + số lượng. Nếu kho thiếu, phiếu vẫn gửi được — Admin sẽ nhập bổ sung trước khi hoàn tất.</p>
   `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="sr-save">Gửi đề xuất</button>`, "lg");
 
   const itemsBox = document.getElementById("sr-items");
@@ -8497,7 +8497,7 @@ async function openStockRequestModal(items, qtyMap) {
         ${items.map(i => `<option value="${i.id}" data-stock="${qtyMap[i.id] || 0}" data-name="${esc(i.name)}" data-unit="${esc(i.unit || '')}">${esc(i.name)} (tồn: ${qtyMap[i.id] || 0})</option>`).join("")}
       </select>
       <input type="number" class="sr-qty" placeholder="SL" style="width:80px" min="1"/>
-      <span class="sr-stock meta" style="font-size:11px;min-width:80px"></span>
+      <span class="sr-stock meta" style="font-size:11px;min-width:120px"></span>
       <button type="button" class="btn danger sm sr-rm">✕</button>`;
     row.querySelector(".sr-rm").onclick = () => row.remove();
     const sel = row.querySelector(".sr-item");
@@ -8507,11 +8507,10 @@ async function openStockRequestModal(items, qtyMap) {
       const opt = sel.options[sel.selectedIndex];
       const stock = opt ? Number(opt.dataset.stock) || 0 : 0;
       const q = Number(qtyIn.value) || 0;
-      if (!opt.value) { stockLbl.textContent = ""; qtyIn.setCustomValidity(""); return; }
+      if (!opt.value) { stockLbl.textContent = ""; return; }
       stockLbl.innerHTML = q > stock
-        ? `<span style="color:var(--red)">⚠ Vượt tồn (${stock})</span>`
+        ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
         : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
-      qtyIn.setCustomValidity(q > stock ? "Số lượng vượt tồn kho" : "");
     };
     sel.onchange = qtyIn.oninput = check;
     itemsBox.appendChild(row);
@@ -8526,13 +8525,14 @@ async function openStockRequestModal(items, qtyMap) {
     if (!reqDate) return toast("Chọn ngày yêu cầu", "err");
     const rows = Array.from(document.querySelectorAll("#sr-items > div"));
     const items2 = [];
+    let hasShortage = false;
     for (const r of rows) {
       const sel = r.querySelector(".sr-item");
       const opt = sel.options[sel.selectedIndex];
       const qtyVal = Number(r.querySelector(".sr-qty").value) || 0;
       const stock = Number(opt.dataset.stock) || 0;
       if (!opt.value || qtyVal <= 0) continue;
-      if (qtyVal > stock) return toast(`"${opt.dataset.name}" vượt tồn (${stock}), không cho gửi`, "err");
+      if (qtyVal > stock) hasShortage = true;
       items2.push({
         item_id: opt.value,
         item_name: opt.dataset.name,
@@ -8550,7 +8550,7 @@ async function openStockRequestModal(items, qtyMap) {
       status: "pending",
     });
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-    toast("Đã gửi đề xuất, chờ Admin duyệt", "ok");
+    toast(hasShortage ? "Đã gửi đề xuất (có LK thiếu kho, Admin sẽ nhập thêm)" : "Đã gửi đề xuất, chờ Admin duyệt", "ok");
     closeModal();
     leaderStockView();
   };
@@ -8559,14 +8559,28 @@ async function openStockRequestModal(items, qtyMap) {
 // ===== Cho Admin: xem/duyệt/hoàn tất =====
 async function adminStockRequests() {
   bcontent().innerHTML = loadingHTML();
-  const [{ data: reqs, error }, { data: projects }, { data: leaders }] = await Promise.all([
+  const [{ data: reqs, error }, { data: projects }, { data: leaders }, { data: stocks }] = await Promise.all([
     sb.from("biz_stock_requests").select("*").in("status", ["pending", "approved"]).order("created_at", { ascending: false }),
     sb.from("biz_projects").select("id,name,customer_name"),
     sb.from("profiles").select("id,full_name"),
+    sb.from("biz_stock").select("price_item_id,qty"),
   ]);
   if (error) { bcontent().innerHTML = `<div class="empty">Lỗi: ${esc(error.message)}</div>`; return; }
   const projMap = {}; (projects || []).forEach(p => projMap[p.id] = p);
   const leaderMap = {}; (leaders || []).forEach(l => leaderMap[l.id] = l.full_name);
+  const stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
+
+  // Tính shortage cho mỗi phiếu
+  const shortageOf = (r) => {
+    const sh = [];
+    (r.items || []).forEach(it => {
+      const have = stockMap[it.item_id] || 0;
+      if (it.qty > have) sh.push({ name: it.item_name, need: it.qty, have, missing: it.qty - have });
+    });
+    return sh;
+  };
+  const nShortage = (reqs || []).filter(r => shortageOf(r).length > 0).length;
+
   const stt = (s) => ({
     pending: '<span class="badge amber">⏳ Chờ duyệt</span>',
     approved: '<span class="badge blue">✓ Đã duyệt, chờ lấy</span>',
@@ -8574,29 +8588,34 @@ async function adminStockRequests() {
   const rows = (reqs || []).map(r => {
     const itemCount = Array.isArray(r.items) ? r.items.length : 0;
     const proj = projMap[r.project_id];
+    const sh = shortageOf(r);
+    const shortBadge = sh.length > 0 ? ` <span class="badge red" title="${esc(sh.map(s => `${s.name}: thiếu ${s.missing}`).join('; '))}">⚠ Thiếu ${sh.length} LK</span>` : "";
     return `<tr>
       <td><b>${esc(r.code || "—")}</b></td>
       <td>${esc(leaderMap[r.leader_id] || "?")}</td>
       <td>${esc(proj ? proj.name : "?")}${proj && proj.customer_name ? `<div class="meta">${esc(proj.customer_name)}</div>` : ""}</td>
       <td>${fmtDate(r.request_date)}</td>
       <td>${itemCount} loại</td>
-      <td>${stt(r.status)}</td>
+      <td>${stt(r.status)}${shortBadge}</td>
       <td style="white-space:nowrap">
         <button class="btn sm" data-srview="${r.id}">👁 Xem</button>
       </td></tr>`;
   }).join("");
   bcontent().innerHTML = `
-    <h3 style="font-size:14px;margin:0 0 8px">Phiếu đề xuất đang xử lý</h3>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <h3 style="font-size:14px;margin:0">Phiếu đề xuất đang xử lý</h3>
+      ${nShortage > 0 ? `<span class="badge red">⚠ ${nShortage} phiếu thiếu kho — cần nhập thêm trước khi hoàn tất</span>` : ""}
+    </div>
     <div class="table-wrap"><table>
       <thead><tr><th>Mã</th><th>Leader</th><th>Dự án</th><th>Ngày YC</th><th>Mặt hàng</th><th>Trạng thái</th><th></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="7" class="empty">Không có phiếu đang xử lý.</td></tr>`}</tbody>
     </table></div>
     <p class="meta" style="margin-top:8px">Phiếu đã hoàn tất sẽ hiện trong tab Hoá đơn (đã tự tạo HĐ + khoản chi + trừ kho).</p>`;
   const reqMap = {}; (reqs || []).forEach(r => reqMap[r.id] = r);
-  on("[data-srview]", "click", (e) => openAdminReviewModal(reqMap[e.currentTarget.dataset.srview], projMap, leaderMap), bcontent());
+  on("[data-srview]", "click", (e) => openAdminReviewModal(reqMap[e.currentTarget.dataset.srview], projMap, leaderMap, stockMap), bcontent());
 }
 
-async function openAdminReviewModal(req, projMap, leaderMap) {
+async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
   const proj = projMap[req.project_id] || {};
   const leader = leaderMap[req.leader_id] || "?";
   const itemIds = (req.items || []).map(i => i.item_id);
@@ -8610,12 +8629,29 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
     costMap[it.item_id] = { avg: Number(avgRes.data) || 0 };
   }));
 
+  // Nếu stockMap không được truyền vào (gọi từ nơi khác) → load tại chỗ
+  if (!stockMap) {
+    const { data: stocks } = await sb.from("biz_stock").select("price_item_id,qty").in("price_item_id", itemIds);
+    stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
+  }
+
+  // Tính shortage
+  const shortageList = [];
+  (req.items || []).forEach(it => {
+    const have = stockMap[it.item_id] || 0;
+    if (it.qty > have) shortageList.push({ item_id: it.item_id, name: it.item_name, need: it.qty, have, missing: it.qty - have });
+  });
+  const hasShortage = shortageList.length > 0;
+
   const canApprove = req.status === "pending";
   const canComplete = req.status === "approved";
 
   const itemRows = (req.items || []).map((it, idx) => {
     const p = priceMap[it.item_id] || {};
     const cost = costMap[it.item_id] || { avg: 0 };
+    const have = stockMap[it.item_id] || 0;
+    const missing = it.qty - have;
+    const shortBadge = missing > 0 ? ` <span class="badge red" title="Kho còn ${have}, cần ${it.qty}">⚠ Thiếu ${missing}</span>` : "";
     // Ưu tiên: giá đã lưu > giá TB > bảng giá
     const defaultPrice = it.unit_price != null ? it.unit_price : (cost.avg || p.price || 0);
     const amt = defaultPrice * it.qty;
@@ -8626,8 +8662,8 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
            ${p.price > 0 ? `<button type="button" class="btn ghost sm" style="padding:1px 6px;font-size:10px" data-usecost="${p.price}" data-idx="${idx}" title="Giá bảng">📋 BG: ${fmtVND(p.price)}</button>` : ""}
          </div>`
       : fmtVND(defaultPrice);
-    return `<tr>
-      <td>${esc(p.name || it.item_name)}</td>
+    return `<tr${missing > 0 ? ' style="background:#fef3c7"' : ''}>
+      <td>${esc(p.name || it.item_name)}${shortBadge}<div class="meta" style="font-size:11px">Kho: ${have}</div></td>
       <td style="text-align:right">${it.qty}</td>
       <td>${esc(p.unit || it.unit || "")}</td>
       <td style="text-align:right">${priceCell}</td>
@@ -8641,14 +8677,25 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
     return s + price * it.qty;
   }, 0);
 
+  const shortageWarning = hasShortage ? `
+    <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:10px;border-left:4px solid #d97706">
+      <b style="color:#92400e">⚠ Phiếu có ${shortageList.length} linh kiện thiếu kho</b>
+      <ul style="margin:6px 0 0 20px;padding:0;font-size:13px;color:#92400e">
+        ${shortageList.map(s => `<li><b>${esc(s.name)}</b>: cần <b>${s.need}</b>, kho còn <b>${s.have}</b> → <b>thiếu ${s.missing}</b></li>`).join("")}
+      </ul>
+      <p style="margin:6px 0 0;font-size:12px">💡 Có thể <b>Duyệt</b> trước để leader biết. Nhưng để <b>Hoàn tất</b>, cần vào tab <b>Kho → ➕ Nhập kho bổ sung</b> nhập đủ số lượng thiếu trước.</p>
+      <button class="btn secondary sm" id="sr-goto-stock" style="margin-top:6px">📦 Vào Kho nhập bổ sung</button>
+    </div>` : "";
+
   showModal(`Phiếu xuất kho ${req.code}`, `
+    ${shortageWarning}
     <div class="card" style="margin-bottom:10px">
       <div><b>Leader đề xuất:</b> ${esc(leader)}</div>
       <div><b>Dự án:</b> ${esc(proj.name || "?")}${proj.customer_name ? ` <span class="meta">(KH: ${esc(proj.customer_name)})</span>` : ""}</div>
       <div><b>Ngày yêu cầu:</b> ${fmtDate(req.request_date)}</div>
       <div><b>Trạng thái:</b> ${req.status}</div>
     </div>
-    ${canComplete ? `<div style="background:#fef3c7;padding:8px;border-radius:6px;margin-bottom:8px;font-size:13px">💡 Admin có thể <b>chỉnh đơn giá từng dòng</b> bên dưới cho đúng giá mua thực tế trước khi tạo HĐ (vì linh kiện có nhiều nguồn, giá khác nhau).</div>` : ""}
+    ${canComplete && !hasShortage ? `<div style="background:#eff6ff;padding:8px;border-radius:6px;margin-bottom:8px;font-size:13px">💡 Admin có thể <b>chỉnh đơn giá từng dòng</b> bên dưới cho đúng giá mua thực tế trước khi tạo HĐ (vì linh kiện có nhiều nguồn, giá khác nhau).</div>` : ""}
     <div class="table-wrap"><table>
       <thead><tr><th>Mặt hàng</th><th style="text-align:right">SL</th><th>ĐVT</th><th style="text-align:right">Đơn giá</th><th style="text-align:right">Thành tiền</th></tr></thead>
       <tbody>${itemRows}</tbody>
@@ -8667,8 +8714,16 @@ async function openAdminReviewModal(req, projMap, leaderMap) {
     <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
     <button class="btn ghost" id="sr-print">🖨 In PDF</button>
     ${canApprove ? '<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve">✓ Duyệt</button>' : ""}
-    ${canComplete ? '<button class="btn" id="sr-complete">✅ Hoàn tất (auto tạo HĐ)</button>' : ""}
+    ${canComplete ? `<button class="btn" id="sr-complete"${hasShortage ? ' disabled title="Kho chưa đủ — vào Kho nhập bổ sung trước"' : ''}>✅ Hoàn tất (auto tạo HĐ)</button>` : ""}
   `, "lg");
+
+  // Nút vào Kho nhập bổ sung
+  const gotoBtn = document.getElementById("sr-goto-stock");
+  if (gotoBtn) gotoBtn.onclick = () => {
+    closeModal();
+    state.params.btab = "stock";
+    render();
+  };
 
   // Recompute total khi admin chỉnh đơn giá
   if (canComplete) {
