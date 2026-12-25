@@ -8485,37 +8485,111 @@ async function openStockRequestModal(items, qtyMap) {
     <h3 style="font-size:14px;margin:12px 0 4px">Linh kiện cần xuất</h3>
     <div id="sr-items"></div>
     <button type="button" class="btn ghost sm" id="sr-additem">+ Thêm linh kiện</button>
-    <p class="help" style="margin-top:6px">Chọn linh kiện + số lượng. Nếu kho thiếu, phiếu vẫn gửi được — Admin sẽ nhập bổ sung trước khi hoàn tất.</p>
+    <p class="help" style="margin-top:6px">🔎 Gõ tên, mã, hay số đầu đều tìm được (VD: "4005", "XL4005", "giam ap"). Chọn linh kiện xong sẽ tự thêm dòng mới. Nếu kho thiếu, phiếu vẫn gửi được — Admin sẽ nhập bổ sung trước khi hoàn tất.</p>
   `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button><button class="btn" id="sr-save">Gửi đề xuất</button>`, "lg");
+
+  // Tạo chỉ mục tìm kiếm cho các linh kiện (bỏ dấu + lowercase)
+  const itemsIdx = items.map(i => ({
+    item: i,
+    stock: qtyMap[i.id] || 0,
+    hay: removeVN(`${i.name} ${i.unit || ""}`).toLowerCase(),
+  }));
 
   const itemsBox = document.getElementById("sr-items");
   const addRow = () => {
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center";
+    row.style.cssText = "display:flex;gap:6px;margin-bottom:6px;align-items:center;position:relative";
     row.innerHTML = `
-      <select class="sr-item" style="flex:1"><option value="">— Chọn linh kiện —</option>
-        ${items.map(i => `<option value="${i.id}" data-stock="${qtyMap[i.id] || 0}" data-name="${esc(i.name)}" data-unit="${esc(i.unit || '')}">${esc(i.name)} (tồn: ${qtyMap[i.id] || 0})</option>`).join("")}
-      </select>
+      <div class="sr-combo" style="flex:1;position:relative;min-width:0">
+        <input type="text" class="sr-search" placeholder="🔎 Tìm linh kiện (gõ tên, mã, số...)" style="width:100%;box-sizing:border-box" autocomplete="off"/>
+        <input type="hidden" class="sr-item-id" value=""/>
+        <input type="hidden" class="sr-item-name" value=""/>
+        <input type="hidden" class="sr-item-unit" value=""/>
+        <input type="hidden" class="sr-item-stock" value="0"/>
+        <div class="sr-dd" style="position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.12);max-height:240px;overflow-y:auto;z-index:50;display:none;margin-top:2px"></div>
+      </div>
       <input type="number" class="sr-qty" placeholder="SL" style="width:80px" min="1"/>
       <span class="sr-stock meta" style="font-size:11px;min-width:120px"></span>
       <button type="button" class="btn danger sm sr-rm">✕</button>`;
     row.querySelector(".sr-rm").onclick = () => row.remove();
-    const sel = row.querySelector(".sr-item");
+
+    const searchIn = row.querySelector(".sr-search");
+    const dd = row.querySelector(".sr-dd");
+    const idIn = row.querySelector(".sr-item-id");
+    const nameIn = row.querySelector(".sr-item-name");
+    const unitIn = row.querySelector(".sr-item-unit");
+    const stockIn = row.querySelector(".sr-item-stock");
     const qtyIn = row.querySelector(".sr-qty");
     const stockLbl = row.querySelector(".sr-stock");
-    const check = () => {
-      const opt = sel.options[sel.selectedIndex];
-      const stock = opt ? Number(opt.dataset.stock) || 0 : 0;
+
+    const updateStockLabel = () => {
+      const stock = Number(stockIn.value) || 0;
       const q = Number(qtyIn.value) || 0;
-      if (!opt.value) { stockLbl.textContent = ""; return; }
+      if (!idIn.value) { stockLbl.textContent = ""; return; }
       stockLbl.innerHTML = q > stock
         ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
         : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
     };
-    sel.onchange = qtyIn.oninput = check;
+
+    const renderDropdown = (q) => {
+      const query = removeVN(q.trim()).toLowerCase();
+      // Tách thành các từ, mỗi từ phải match (hỗ trợ tìm "giam ap 4005" khớp "Mạch giảm áp XL4005")
+      const terms = query.split(/\s+/).filter(Boolean);
+      const matches = terms.length
+        ? itemsIdx.filter(x => terms.every(t => x.hay.includes(t))).slice(0, 50)
+        : itemsIdx.slice(0, 50);
+      if (!matches.length) {
+        dd.innerHTML = `<div style="padding:10px;color:var(--muted);font-size:13px">Không có linh kiện khớp. Thử gõ ít hơn.</div>`;
+      } else {
+        dd.innerHTML = matches.map(m => `<div class="sr-opt" data-id="${m.item.id}" data-name="${esc(m.item.name)}" data-unit="${esc(m.item.unit || '')}" data-stock="${m.stock}" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid var(--line);font-size:13px">
+          ${esc(m.item.name)} ${m.item.unit ? `<span class="meta">(${esc(m.item.unit)})</span>` : ""}
+          <span class="meta" style="float:right">tồn: <b style="color:${m.stock > 0 ? 'var(--green)' : 'var(--red)'}">${m.stock}</b></span>
+        </div>`).join("");
+        dd.querySelectorAll(".sr-opt").forEach(opt => {
+          opt.onmouseenter = () => opt.style.background = "#f3f4f6";
+          opt.onmouseleave = () => opt.style.background = "";
+          opt.onclick = () => {
+            idIn.value = opt.dataset.id;
+            nameIn.value = opt.dataset.name;
+            unitIn.value = opt.dataset.unit;
+            stockIn.value = opt.dataset.stock;
+            searchIn.value = `${opt.dataset.name}${opt.dataset.unit ? " (" + opt.dataset.unit + ")" : ""}`;
+            dd.style.display = "none";
+            updateStockLabel();
+            qtyIn.focus();
+            maybeAddNewRow();
+          };
+        });
+      }
+      dd.style.display = "block";
+    };
+
+    searchIn.oninput = () => {
+      // Nếu user sửa text sau khi đã chọn → clear selection
+      if (idIn.value) {
+        idIn.value = ""; nameIn.value = ""; unitIn.value = ""; stockIn.value = "0";
+        updateStockLabel();
+      }
+      renderDropdown(searchIn.value);
+    };
+    searchIn.onfocus = () => renderDropdown(searchIn.value);
+    searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 180); // delay để click option kịp
+    qtyIn.oninput = updateStockLabel;
+
     itemsBox.appendChild(row);
+    return row;
   };
-  document.getElementById("sr-additem").onclick = addRow;
+
+  // Tự thêm 1 row mới nếu row cuối đã có linh kiện (không cần bấm +)
+  const maybeAddNewRow = () => {
+    const rows = Array.from(itemsBox.children);
+    const last = rows[rows.length - 1];
+    if (!last) return;
+    const lastId = last.querySelector(".sr-item-id");
+    if (lastId && lastId.value) addRow();
+  };
+
+  document.getElementById("sr-additem").onclick = () => addRow();
   addRow();
 
   document.getElementById("sr-save").onclick = async (e) => {
@@ -8523,22 +8597,18 @@ async function openStockRequestModal(items, qtyMap) {
     const reqDate = document.getElementById("sr-date").value;
     if (!projId) return toast("Chọn dự án", "err");
     if (!reqDate) return toast("Chọn ngày yêu cầu", "err");
-    const rows = Array.from(document.querySelectorAll("#sr-items > div"));
+    const rows = Array.from(itemsBox.children);
     const items2 = [];
     let hasShortage = false;
     for (const r of rows) {
-      const sel = r.querySelector(".sr-item");
-      const opt = sel.options[sel.selectedIndex];
+      const id = r.querySelector(".sr-item-id").value;
+      const name = r.querySelector(".sr-item-name").value;
+      const unit = r.querySelector(".sr-item-unit").value;
+      const stock = Number(r.querySelector(".sr-item-stock").value) || 0;
       const qtyVal = Number(r.querySelector(".sr-qty").value) || 0;
-      const stock = Number(opt.dataset.stock) || 0;
-      if (!opt.value || qtyVal <= 0) continue;
+      if (!id || qtyVal <= 0) continue;
       if (qtyVal > stock) hasShortage = true;
-      items2.push({
-        item_id: opt.value,
-        item_name: opt.dataset.name,
-        unit: opt.dataset.unit,
-        qty: qtyVal,
-      });
+      items2.push({ item_id: id, item_name: name, unit, qty: qtyVal });
     }
     if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
     e.target.disabled = true;
