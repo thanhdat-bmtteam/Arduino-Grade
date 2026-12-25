@@ -8597,7 +8597,9 @@ async function openStockRequestModal(items, qtyMap, ex) {
       dd.querySelectorAll(".sr-opt").forEach(opt => {
         opt.onmouseenter = () => opt.style.background = "#f3f4f6";
         opt.onmouseleave = () => opt.style.background = "";
-        opt.onclick = () => {
+        // mousedown TRƯỚC blur → chặn blur ẩn dropdown trước khi click được xử lý
+        opt.onmousedown = (e) => {
+          e.preventDefault();
           idIn.value = opt.dataset.id;
           nameIn.value = opt.dataset.name;
           unitIn.value = opt.dataset.unit;
@@ -8605,15 +8607,15 @@ async function openStockRequestModal(items, qtyMap, ex) {
           searchIn.value = `${opt.dataset.name}${opt.dataset.unit ? " (" + opt.dataset.unit + ")" : ""}`;
           dd.style.display = "none";
           updateStockLabel();
-          qtyIn.focus();
-          maybeAddNewRow();
+          setTimeout(() => { qtyIn.focus(); maybeAddNewRow(); }, 0);
         };
       });
       const newOpt = dd.querySelector(".sr-opt-new");
       if (newOpt) {
         newOpt.onmouseenter = () => newOpt.style.background = "#d1fae5";
         newOpt.onmouseleave = () => newOpt.style.background = "#ecfdf5";
-        newOpt.onclick = () => {
+        newOpt.onmousedown = (e) => {
+          e.preventDefault();
           const newName = newOpt.dataset.newname;
           idIn.value = "__new__";  // Đánh dấu là LK chưa định danh
           nameIn.value = newName;
@@ -8621,10 +8623,8 @@ async function openStockRequestModal(items, qtyMap, ex) {
           stockIn.value = "0";
           searchIn.value = `➕ ${newName}`;
           dd.style.display = "none";
-          // Không hiện cảnh báo thiếu kho cho LK mới
           stockLbl.innerHTML = `<span style="color:#047857">🆕 LK mới — chờ Admin xác định</span>`;
-          qtyIn.focus();
-          maybeAddNewRow();
+          setTimeout(() => { qtyIn.focus(); maybeAddNewRow(); }, 0);
         };
       }
       dd.style.display = "block";
@@ -8639,7 +8639,7 @@ async function openStockRequestModal(items, qtyMap, ex) {
       renderDropdown(searchIn.value);
     };
     searchIn.onfocus = () => renderDropdown(searchIn.value);
-    searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 180); // delay để click option kịp
+    searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 300); // delay phòng khi mousedown chưa kịp
     qtyIn.oninput = updateStockLabel;
 
     itemsBox.appendChild(row);
@@ -8740,10 +8740,13 @@ async function openStockRequestModal(items, qtyMap, ex) {
     }
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
     const flags = [];
-    if (hasNewItem) flags.push("có LK mới chờ Admin xác định");
+    const nNew = items2.filter(it => !it.item_id).length;
+    if (nNew > 0) flags.push(`${nNew} LK mới chờ Admin xác định`);
     if (hasShortage) flags.push("có LK thiếu kho");
     const flagStr = flags.length ? ` (${flags.join(", ")})` : "";
-    const okMsg = isEdit ? `Đã cập nhật phiếu${flagStr}` : `Đã gửi đề xuất, chờ Admin duyệt${flagStr}`;
+    const okMsg = isEdit
+      ? `Đã cập nhật phiếu — ${items2.length} LK${flagStr}`
+      : `Đã gửi đề xuất — ${items2.length} LK${flagStr}`;
     toast(okMsg, "ok");
     closeModal();
     leaderStockView();
@@ -8908,7 +8911,8 @@ async function openResolveNewItemModal(req, itemIdx, onDone) {
       dd.querySelectorAll(".rsv-opt").forEach(opt => {
         opt.onmouseenter = () => opt.style.background = "#f3f4f6";
         opt.onmouseleave = () => opt.style.background = "";
-        opt.onclick = () => {
+        opt.onmousedown = (e) => {
+          e.preventDefault();
           picked = { id: opt.dataset.id, name: opt.dataset.name, unit: opt.dataset.unit };
           pickedBox.innerHTML = `<div style="background:#ecfdf5;padding:8px 10px;border-radius:6px;font-size:13px">
             ✓ Đã chọn: <b>${esc(picked.name)}</b> ${picked.unit ? `(${esc(picked.unit)})` : ""}
@@ -8924,7 +8928,7 @@ async function openResolveNewItemModal(req, itemIdx, onDone) {
 
   searchIn.oninput = () => { picked = null; pickedBox.innerHTML = ""; updateSaveBtn(); renderDd(searchIn.value); };
   searchIn.onfocus = () => renderDd(searchIn.value);
-  searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 180);
+  searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 300);
 
   saveBtn.onclick = async (e) => {
     e.target.disabled = true;
