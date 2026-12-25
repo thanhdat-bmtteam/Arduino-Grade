@@ -8658,10 +8658,6 @@ async function openStockRequestModal(items, qtyMap, ex) {
   document.getElementById("sr-additem").onclick = () => addRow();
 
   // Prefill nếu sửa phiếu cũ
-  if (isEdit) {
-    console.log("[SR] Phiếu đang sửa:", ex);
-    console.log("[SR] ex.items từ DB:", ex.items);
-  }
   if (isEdit && Array.isArray(ex.items) && ex.items.length) {
     ex.items.forEach(it => {
       const row = addRow();
@@ -8718,7 +8714,6 @@ async function openStockRequestModal(items, qtyMap, ex) {
     }
     if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
     e.target.disabled = true;
-    console.log("[SR] items2 gửi lên:", JSON.parse(JSON.stringify(items2)));
     let error, savedData;
     if (isEdit) {
       const { data: fresh } = await sb.from("biz_stock_requests").select("status").eq("id", ex.id).maybeSingle();
@@ -8743,12 +8738,9 @@ async function openStockRequestModal(items, qtyMap, ex) {
       error = res.error; savedData = res.data;
     }
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-    console.log("[SR] DB trả về sau save:", savedData);
-    // Verify: DB có thực sự lưu đủ số LK không
-    const savedItems = savedData && savedData[0] ? (savedData[0].items || []) : [];
-    if (savedItems.length !== items2.length) {
-      console.warn(`[SR] Gửi ${items2.length} LK nhưng DB chỉ lưu ${savedItems.length}. RLS hoặc constraint từ chối.`);
-      toast(`⚠ Đã gửi ${items2.length} LK nhưng DB chỉ lưu ${savedItems.length}. Xem F12 Console để debug.`, "err");
+    // Verify: DB có thực sự lưu được không (nếu không → RLS block)
+    if (!savedData || savedData.length === 0) {
+      toast("⚠ DB từ chối lưu (RLS). Chạy SQL 12-leader-edit-request.sql rồi thử lại.", "err");
       e.target.disabled = false; return;
     }
     const flags = [];
