@@ -8429,14 +8429,21 @@ async function leaderStockView() {
   })[s] || s;
   const myReqRows = (myReqs || []).map(r => {
     const itemCount = Array.isArray(r.items) ? r.items.length : 0;
+    const canEdit = r.status === "pending";
+    const actions = canEdit
+      ? `<button class="btn ghost sm" data-lsvedit="${r.id}">✎ Sửa</button>
+         <button class="btn danger sm" data-lsvdel="${r.id}">✕</button>`
+      : `<span class="meta" style="font-size:11px">Admin đã duyệt<br>Tạo phiếu mới nếu cần</span>`;
     return `<tr>
       <td><b>${esc(r.code || "—")}</b></td>
       <td>${fmtDate(r.request_date)}</td>
       <td>${itemCount} loại</td>
       <td>${stt(r.status)}</td>
       <td>${r.admin_note ? `<span class="meta">${esc(r.admin_note)}</span>` : "—"}</td>
+      <td style="white-space:nowrap">${actions}</td>
     </tr>`;
   }).join("");
+  const myReqMap = {}; (myReqs || []).forEach(r => myReqMap[r.id] = r);
 
   document.getElementById("lsv-content").innerHTML = `
     <div class="pill-row" style="margin-bottom:10px">
@@ -8453,8 +8460,8 @@ async function leaderStockView() {
     </table></div>
     <h3 style="font-size:14px;margin:16px 0 6px">Phiếu đề xuất của tôi</h3>
     <div class="table-wrap"><table>
-      <thead><tr><th>Mã phiếu</th><th>Ngày yêu cầu</th><th>Mặt hàng</th><th>Trạng thái</th><th>Ghi chú admin</th></tr></thead>
-      <tbody>${myReqRows || `<tr><td colspan="5" class="empty">Chưa có phiếu nào.</td></tr>`}</tbody>
+      <thead><tr><th>Mã phiếu</th><th>Ngày yêu cầu</th><th>Mặt hàng</th><th>Trạng thái</th><th>Ghi chú admin</th><th></th></tr></thead>
+      <tbody>${myReqRows || `<tr><td colspan="6" class="empty">Chưa có phiếu nào.</td></tr>`}</tbody>
     </table></div>`;
 
   document.getElementById("lsv-search").oninput = (e) => {
@@ -8464,23 +8471,50 @@ async function leaderStockView() {
     });
   };
   document.getElementById("lsv-new").onclick = () => openStockRequestModal(list, qty);
+  on("[data-lsvedit]", "click", (e) => {
+    const r = myReqMap[e.currentTarget.dataset.lsvedit];
+    if (!r) return;
+    if (r.status !== "pending") return toast("Phiếu đã được duyệt, không sửa được. Tạo phiếu mới.", "err");
+    openStockRequestModal(list, qty, r);
+  }, document.getElementById("lsv-content"));
+  on("[data-lsvdel]", "click", async (e) => {
+    const id = e.currentTarget.dataset.lsvdel;
+    const r = myReqMap[id];
+    if (!r || r.status !== "pending") return toast("Chỉ xoá được phiếu đang chờ duyệt", "err");
+    if (!confirm(`Xoá phiếu ${r.code || id}? Hành động không thể hoàn tác.`)) return;
+    const { error } = await sb.from("biz_stock_requests").delete().eq("id", id);
+    if (error) return toast("Lỗi: " + error.message, "err");
+    toast("Đã xoá phiếu", "ok");
+    leaderStockView();
+  }, document.getElementById("lsv-content"));
 }
 
-async function openStockRequestModal(items, qtyMap) {
+async function openStockRequestModal(items, qtyMap, ex) {
+  ex = ex || null;
+  const isEdit = !!(ex && ex.id);
   const { data: projects } = await sb.from("biz_projects")
     .select("id,name")
     .is("completed_at", null)
     .order("created_at", { ascending: false });
   const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+  // Nếu sửa phiếu cũ mà project đã completed → cũng cho hiển thị
+  let projList = projects || [];
+  if (isEdit && ex.project_id && !projList.find(p => p.id === ex.project_id)) {
+    const { data: extraProj } = await sb.from("biz_projects").select("id,name").eq("id", ex.project_id).maybeSingle();
+    if (extraProj) projList = [extraProj, ...projList];
+  }
+  const curDate = isEdit ? (ex.request_date || todayStr) : todayStr;
+  // Khi sửa, cho phép request_date nhỏ hơn hôm nay (phiếu cũ)
+  const minDate = isEdit ? "" : todayStr;
 
-  showModal("Đề xuất xuất kho", `
+  showModal(isEdit ? `Sửa phiếu ${ex.code || ""}` : "Đề xuất xuất kho", `
     <div class="row">
       <div class="field"><label>Dự án *</label>
         <select id="sr-proj"><option value="">— Chọn dự án —</option>
-          ${(projects || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+          ${projList.map(p => `<option value="${p.id}" ${isEdit && ex.project_id === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
         </select></div>
       <div class="field"><label>Ngày yêu cầu *</label>
-        <input id="sr-date" type="date" value="${todayStr}" min="${todayStr}"/></div>
+        <input id="sr-date" type="date" value="${curDate}"${minDate ? ` min="${minDate}"` : ""}/></div>
     </div>
     <h3 style="font-size:14px;margin:12px 0 4px">Linh kiện cần xuất</h3>
     <div id="sr-items"></div>
@@ -8590,7 +8624,32 @@ async function openStockRequestModal(items, qtyMap) {
   };
 
   document.getElementById("sr-additem").onclick = () => addRow();
-  addRow();
+
+  // Prefill nếu sửa phiếu cũ
+  if (isEdit && Array.isArray(ex.items) && ex.items.length) {
+    ex.items.forEach(it => {
+      const row = addRow();
+      const found = itemsIdx.find(x => x.item.id === it.item_id);
+      const name = (found ? found.item.name : it.item_name) || "(?)";
+      const unit = (found ? found.item.unit : it.unit) || "";
+      const stock = found ? found.stock : 0;
+      row.querySelector(".sr-item-id").value = it.item_id;
+      row.querySelector(".sr-item-name").value = name;
+      row.querySelector(".sr-item-unit").value = unit;
+      row.querySelector(".sr-item-stock").value = stock;
+      row.querySelector(".sr-search").value = `${name}${unit ? " (" + unit + ")" : ""}`;
+      row.querySelector(".sr-qty").value = it.qty;
+      // Trigger stock label update
+      const q = Number(it.qty) || 0;
+      const lbl = row.querySelector(".sr-stock");
+      lbl.innerHTML = q > stock
+        ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
+        : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
+    });
+    addRow(); // Thêm 1 dòng trống cuối để user thêm mới
+  } else {
+    addRow();
+  }
 
   document.getElementById("sr-save").onclick = async (e) => {
     const projId = document.getElementById("sr-proj").value;
@@ -8612,15 +8671,35 @@ async function openStockRequestModal(items, qtyMap) {
     }
     if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
     e.target.disabled = true;
-    const { error } = await sb.from("biz_stock_requests").insert({
-      project_id: projId,
-      leader_id: state.profile.id,
-      request_date: reqDate,
-      items: items2,
-      status: "pending",
-    });
+    let error;
+    if (isEdit) {
+      // Guard: nếu trong lúc đang sửa, admin đã duyệt phiếu → chặn
+      const { data: fresh } = await sb.from("biz_stock_requests").select("status").eq("id", ex.id).maybeSingle();
+      if (!fresh || fresh.status !== "pending") {
+        toast("Phiếu đã được Admin duyệt/xử lý, không sửa được. Hãy tạo phiếu mới.", "err");
+        e.target.disabled = false; return;
+      }
+      const res = await sb.from("biz_stock_requests").update({
+        project_id: projId,
+        request_date: reqDate,
+        items: items2,
+      }).eq("id", ex.id);
+      error = res.error;
+    } else {
+      const res = await sb.from("biz_stock_requests").insert({
+        project_id: projId,
+        leader_id: state.profile.id,
+        request_date: reqDate,
+        items: items2,
+        status: "pending",
+      });
+      error = res.error;
+    }
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-    toast(hasShortage ? "Đã gửi đề xuất (có LK thiếu kho, Admin sẽ nhập thêm)" : "Đã gửi đề xuất, chờ Admin duyệt", "ok");
+    const okMsg = isEdit
+      ? (hasShortage ? "Đã cập nhật phiếu (có LK thiếu kho)" : "Đã cập nhật phiếu")
+      : (hasShortage ? "Đã gửi đề xuất (có LK thiếu kho, Admin sẽ nhập thêm)" : "Đã gửi đề xuất, chờ Admin duyệt");
+    toast(okMsg, "ok");
     closeModal();
     leaderStockView();
   };
