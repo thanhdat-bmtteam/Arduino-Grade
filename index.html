@@ -8658,6 +8658,10 @@ async function openStockRequestModal(items, qtyMap, ex) {
   document.getElementById("sr-additem").onclick = () => addRow();
 
   // Prefill nếu sửa phiếu cũ
+  if (isEdit) {
+    console.log("[SR] Phiếu đang sửa:", ex);
+    console.log("[SR] ex.items từ DB:", ex.items);
+  }
   if (isEdit && Array.isArray(ex.items) && ex.items.length) {
     ex.items.forEach(it => {
       const row = addRow();
@@ -8714,9 +8718,9 @@ async function openStockRequestModal(items, qtyMap, ex) {
     }
     if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
     e.target.disabled = true;
-    let error;
+    console.log("[SR] items2 gửi lên:", JSON.parse(JSON.stringify(items2)));
+    let error, savedData;
     if (isEdit) {
-      // Guard: nếu trong lúc đang sửa, admin đã duyệt phiếu → chặn
       const { data: fresh } = await sb.from("biz_stock_requests").select("status").eq("id", ex.id).maybeSingle();
       if (!fresh || fresh.status !== "pending") {
         toast("Phiếu đã được Admin duyệt/xử lý, không sửa được. Hãy tạo phiếu mới.", "err");
@@ -8726,8 +8730,8 @@ async function openStockRequestModal(items, qtyMap, ex) {
         project_id: projId,
         request_date: reqDate,
         items: items2,
-      }).eq("id", ex.id);
-      error = res.error;
+      }).eq("id", ex.id).select();
+      error = res.error; savedData = res.data;
     } else {
       const res = await sb.from("biz_stock_requests").insert({
         project_id: projId,
@@ -8735,10 +8739,18 @@ async function openStockRequestModal(items, qtyMap, ex) {
         request_date: reqDate,
         items: items2,
         status: "pending",
-      });
-      error = res.error;
+      }).select();
+      error = res.error; savedData = res.data;
     }
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
+    console.log("[SR] DB trả về sau save:", savedData);
+    // Verify: DB có thực sự lưu đủ số LK không
+    const savedItems = savedData && savedData[0] ? (savedData[0].items || []) : [];
+    if (savedItems.length !== items2.length) {
+      console.warn(`[SR] Gửi ${items2.length} LK nhưng DB chỉ lưu ${savedItems.length}. RLS hoặc constraint từ chối.`);
+      toast(`⚠ Đã gửi ${items2.length} LK nhưng DB chỉ lưu ${savedItems.length}. Xem F12 Console để debug.`, "err");
+      e.target.disabled = false; return;
+    }
     const flags = [];
     const nNew = items2.filter(it => !it.item_id).length;
     if (nNew > 0) flags.push(`${nNew} LK mới chờ Admin xác định`);
