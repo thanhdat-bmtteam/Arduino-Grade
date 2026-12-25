@@ -8560,40 +8560,72 @@ async function openStockRequestModal(items, qtyMap, ex) {
       const stock = Number(stockIn.value) || 0;
       const q = Number(qtyIn.value) || 0;
       if (!idIn.value) { stockLbl.textContent = ""; return; }
+      if (idIn.value === "__new__") {
+        stockLbl.innerHTML = `<span style="color:#047857">🆕 LK mới — chờ Admin xác định</span>`;
+        return;
+      }
       stockLbl.innerHTML = q > stock
         ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
         : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
     };
 
     const renderDropdown = (q) => {
-      const query = removeVN(q.trim()).toLowerCase();
+      const queryRaw = q.trim();
+      const query = removeVN(queryRaw).toLowerCase();
       // Tách thành các từ, mỗi từ phải match (hỗ trợ tìm "giam ap 4005" khớp "Mạch giảm áp XL4005")
       const terms = query.split(/\s+/).filter(Boolean);
       const matches = terms.length
         ? itemsIdx.filter(x => terms.every(t => x.hay.includes(t))).slice(0, 50)
         : itemsIdx.slice(0, 50);
-      if (!matches.length) {
-        dd.innerHTML = `<div style="padding:10px;color:var(--muted);font-size:13px">Không có linh kiện khớp. Thử gõ ít hơn.</div>`;
-      } else {
-        dd.innerHTML = matches.map(m => `<div class="sr-opt" data-id="${m.item.id}" data-name="${esc(m.item.name)}" data-unit="${esc(m.item.unit || '')}" data-stock="${m.stock}" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid var(--line);font-size:13px">
+      let html = "";
+      if (matches.length) {
+        html += matches.map(m => `<div class="sr-opt" data-id="${m.item.id}" data-name="${esc(m.item.name)}" data-unit="${esc(m.item.unit || '')}" data-stock="${m.stock}" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid var(--line);font-size:13px">
           ${esc(m.item.name)} ${m.item.unit ? `<span class="meta">(${esc(m.item.unit)})</span>` : ""}
           <span class="meta" style="float:right">tồn: <b style="color:${m.stock > 0 ? 'var(--green)' : 'var(--red)'}">${m.stock}</b></span>
         </div>`).join("");
-        dd.querySelectorAll(".sr-opt").forEach(opt => {
-          opt.onmouseenter = () => opt.style.background = "#f3f4f6";
-          opt.onmouseleave = () => opt.style.background = "";
-          opt.onclick = () => {
-            idIn.value = opt.dataset.id;
-            nameIn.value = opt.dataset.name;
-            unitIn.value = opt.dataset.unit;
-            stockIn.value = opt.dataset.stock;
-            searchIn.value = `${opt.dataset.name}${opt.dataset.unit ? " (" + opt.dataset.unit + ")" : ""}`;
-            dd.style.display = "none";
-            updateStockLabel();
-            qtyIn.focus();
-            maybeAddNewRow();
-          };
-        });
+      } else {
+        html += `<div style="padding:10px;color:var(--muted);font-size:13px">Không có linh kiện khớp trong kho.</div>`;
+      }
+      // Option "Tạo mới" khi có text nhập
+      if (queryRaw.length >= 2) {
+        html += `<div class="sr-opt-new" data-newname="${esc(queryRaw)}" style="padding:9px 10px;cursor:pointer;background:#ecfdf5;border-top:2px solid #10b981;font-size:13px;font-weight:600;color:#047857">
+          ➕ Linh kiện mới (chưa có trong kho): "${esc(queryRaw)}"
+          <div class="meta" style="font-size:11px;font-weight:400;margin-top:2px">Admin sẽ xác định chuẩn tên/giá và thêm vào bảng giá</div>
+        </div>`;
+      }
+      dd.innerHTML = html;
+      dd.querySelectorAll(".sr-opt").forEach(opt => {
+        opt.onmouseenter = () => opt.style.background = "#f3f4f6";
+        opt.onmouseleave = () => opt.style.background = "";
+        opt.onclick = () => {
+          idIn.value = opt.dataset.id;
+          nameIn.value = opt.dataset.name;
+          unitIn.value = opt.dataset.unit;
+          stockIn.value = opt.dataset.stock;
+          searchIn.value = `${opt.dataset.name}${opt.dataset.unit ? " (" + opt.dataset.unit + ")" : ""}`;
+          dd.style.display = "none";
+          updateStockLabel();
+          qtyIn.focus();
+          maybeAddNewRow();
+        };
+      });
+      const newOpt = dd.querySelector(".sr-opt-new");
+      if (newOpt) {
+        newOpt.onmouseenter = () => newOpt.style.background = "#d1fae5";
+        newOpt.onmouseleave = () => newOpt.style.background = "#ecfdf5";
+        newOpt.onclick = () => {
+          const newName = newOpt.dataset.newname;
+          idIn.value = "__new__";  // Đánh dấu là LK chưa định danh
+          nameIn.value = newName;
+          unitIn.value = "";
+          stockIn.value = "0";
+          searchIn.value = `➕ ${newName}`;
+          dd.style.display = "none";
+          // Không hiện cảnh báo thiếu kho cho LK mới
+          stockLbl.innerHTML = `<span style="color:#047857">🆕 LK mới — chờ Admin xác định</span>`;
+          qtyIn.focus();
+          maybeAddNewRow();
+        };
       }
       dd.style.display = "block";
     };
@@ -8629,22 +8661,26 @@ async function openStockRequestModal(items, qtyMap, ex) {
   if (isEdit && Array.isArray(ex.items) && ex.items.length) {
     ex.items.forEach(it => {
       const row = addRow();
-      const found = itemsIdx.find(x => x.item.id === it.item_id);
+      const isNew = !it.item_id || it.is_new;
+      const found = !isNew ? itemsIdx.find(x => x.item.id === it.item_id) : null;
       const name = (found ? found.item.name : it.item_name) || "(?)";
       const unit = (found ? found.item.unit : it.unit) || "";
       const stock = found ? found.stock : 0;
-      row.querySelector(".sr-item-id").value = it.item_id;
+      row.querySelector(".sr-item-id").value = isNew ? "__new__" : it.item_id;
       row.querySelector(".sr-item-name").value = name;
       row.querySelector(".sr-item-unit").value = unit;
       row.querySelector(".sr-item-stock").value = stock;
-      row.querySelector(".sr-search").value = `${name}${unit ? " (" + unit + ")" : ""}`;
+      row.querySelector(".sr-search").value = isNew ? `➕ ${name}` : `${name}${unit ? " (" + unit + ")" : ""}`;
       row.querySelector(".sr-qty").value = it.qty;
-      // Trigger stock label update
       const q = Number(it.qty) || 0;
       const lbl = row.querySelector(".sr-stock");
-      lbl.innerHTML = q > stock
-        ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
-        : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
+      if (isNew) {
+        lbl.innerHTML = `<span style="color:#047857">🆕 LK mới — chờ Admin xác định</span>`;
+      } else {
+        lbl.innerHTML = q > stock
+          ? `<span style="color:#d97706">⚠ Thiếu ${q - stock} — Admin sẽ nhập thêm</span>`
+          : `<span style="color:var(--green)">OK (còn ${stock - q})</span>`;
+      }
     });
     addRow(); // Thêm 1 dòng trống cuối để user thêm mới
   } else {
@@ -8659,6 +8695,7 @@ async function openStockRequestModal(items, qtyMap, ex) {
     const rows = Array.from(itemsBox.children);
     const items2 = [];
     let hasShortage = false;
+    let hasNewItem = false;
     for (const r of rows) {
       const id = r.querySelector(".sr-item-id").value;
       const name = r.querySelector(".sr-item-name").value;
@@ -8666,8 +8703,14 @@ async function openStockRequestModal(items, qtyMap, ex) {
       const stock = Number(r.querySelector(".sr-item-stock").value) || 0;
       const qtyVal = Number(r.querySelector(".sr-qty").value) || 0;
       if (!id || qtyVal <= 0) continue;
-      if (qtyVal > stock) hasShortage = true;
-      items2.push({ item_id: id, item_name: name, unit, qty: qtyVal });
+      if (id === "__new__") {
+        // LK mới — chưa định danh, chờ Admin xác định
+        hasNewItem = true;
+        items2.push({ item_id: null, item_name: name, unit: unit || "", qty: qtyVal, is_new: true });
+      } else {
+        if (qtyVal > stock) hasShortage = true;
+        items2.push({ item_id: id, item_name: name, unit, qty: qtyVal });
+      }
     }
     if (!items2.length) return toast("Thêm ít nhất 1 linh kiện hợp lệ", "err");
     e.target.disabled = true;
@@ -8696,9 +8739,11 @@ async function openStockRequestModal(items, qtyMap, ex) {
       error = res.error;
     }
     if (error) { toast("Lỗi: " + error.message, "err"); e.target.disabled = false; return; }
-    const okMsg = isEdit
-      ? (hasShortage ? "Đã cập nhật phiếu (có LK thiếu kho)" : "Đã cập nhật phiếu")
-      : (hasShortage ? "Đã gửi đề xuất (có LK thiếu kho, Admin sẽ nhập thêm)" : "Đã gửi đề xuất, chờ Admin duyệt");
+    const flags = [];
+    if (hasNewItem) flags.push("có LK mới chờ Admin xác định");
+    if (hasShortage) flags.push("có LK thiếu kho");
+    const flagStr = flags.length ? ` (${flags.join(", ")})` : "";
+    const okMsg = isEdit ? `Đã cập nhật phiếu${flagStr}` : `Đã gửi đề xuất, chờ Admin duyệt${flagStr}`;
     toast(okMsg, "ok");
     closeModal();
     leaderStockView();
@@ -8719,16 +8764,20 @@ async function adminStockRequests() {
   const leaderMap = {}; (leaders || []).forEach(l => leaderMap[l.id] = l.full_name);
   const stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
 
-  // Tính shortage cho mỗi phiếu
+  // Tính shortage cho mỗi phiếu (bỏ qua LK mới chưa định danh)
   const shortageOf = (r) => {
     const sh = [];
     (r.items || []).forEach(it => {
+      if (!it.item_id || it.is_new) return;
       const have = stockMap[it.item_id] || 0;
       if (it.qty > have) sh.push({ name: it.item_name, need: it.qty, have, missing: it.qty - have });
     });
     return sh;
   };
+  // LK mới (chờ admin định danh)
+  const newItemsOf = (r) => (r.items || []).filter(it => !it.item_id || it.is_new);
   const nShortage = (reqs || []).filter(r => shortageOf(r).length > 0).length;
+  const nNewLK = (reqs || []).filter(r => newItemsOf(r).length > 0).length;
 
   const stt = (s) => ({
     pending: '<span class="badge amber">⏳ Chờ duyệt</span>',
@@ -8738,14 +8787,16 @@ async function adminStockRequests() {
     const itemCount = Array.isArray(r.items) ? r.items.length : 0;
     const proj = projMap[r.project_id];
     const sh = shortageOf(r);
+    const newLks = newItemsOf(r);
     const shortBadge = sh.length > 0 ? ` <span class="badge red" title="${esc(sh.map(s => `${s.name}: thiếu ${s.missing}`).join('; '))}">⚠ Thiếu ${sh.length} LK</span>` : "";
+    const newBadge = newLks.length > 0 ? ` <span class="badge" style="background:#047857;color:#fff" title="${esc(newLks.map(it => it.item_name).join('; '))}">🆕 ${newLks.length} LK mới</span>` : "";
     return `<tr>
       <td><b>${esc(r.code || "—")}</b></td>
       <td>${esc(leaderMap[r.leader_id] || "?")}</td>
       <td>${esc(proj ? proj.name : "?")}${proj && proj.customer_name ? `<div class="meta">${esc(proj.customer_name)}</div>` : ""}</td>
       <td>${fmtDate(r.request_date)}</td>
       <td>${itemCount} loại</td>
-      <td>${stt(r.status)}${shortBadge}</td>
+      <td>${stt(r.status)}${newBadge}${shortBadge}</td>
       <td style="white-space:nowrap">
         <button class="btn sm" data-srview="${r.id}">👁 Xem</button>
       </td></tr>`;
@@ -8753,7 +8804,10 @@ async function adminStockRequests() {
   bcontent().innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px">
       <h3 style="font-size:14px;margin:0">Phiếu đề xuất đang xử lý</h3>
-      ${nShortage > 0 ? `<span class="badge red">⚠ ${nShortage} phiếu thiếu kho — cần nhập thêm trước khi hoàn tất</span>` : ""}
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${nNewLK > 0 ? `<span class="badge" style="background:#047857;color:#fff">🆕 ${nNewLK} phiếu có LK mới cần xác định</span>` : ""}
+        ${nShortage > 0 ? `<span class="badge red">⚠ ${nShortage} phiếu thiếu kho</span>` : ""}
+      </div>
     </div>
     <div class="table-wrap"><table>
       <thead><tr><th>Mã</th><th>Leader</th><th>Dự án</th><th>Ngày YC</th><th>Mặt hàng</th><th>Trạng thái</th><th></th></tr></thead>
@@ -8762,6 +8816,148 @@ async function adminStockRequests() {
     <p class="meta" style="margin-top:8px">Phiếu đã hoàn tất sẽ hiện trong tab Hoá đơn (đã tự tạo HĐ + khoản chi + trừ kho).</p>`;
   const reqMap = {}; (reqs || []).forEach(r => reqMap[r.id] = r);
   on("[data-srview]", "click", (e) => openAdminReviewModal(reqMap[e.currentTarget.dataset.srview], projMap, leaderMap, stockMap), bcontent());
+}
+
+// Modal để Admin xác định 1 LK mới trong phiếu (map vào có sẵn hoặc tạo mới)
+async function openResolveNewItemModal(req, itemIdx, onDone) {
+  const it = req.items[itemIdx];
+  const tmpName = it.item_name || "(không tên)";
+
+  const { data: allItems } = await sb.from("biz_price_items")
+    .select("id,name,unit,price")
+    .eq("category", "item")
+    .order("name");
+  const itemsIdx = (allItems || []).map(i => ({
+    item: i,
+    hay: removeVN(`${i.name} ${i.unit || ""}`).toLowerCase(),
+  }));
+
+  showModal(`📝 Xác định LK: "${tmpName}"`, `
+    <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:12px;font-size:13px">
+      <b>Tên Leader gõ tạm:</b> <code>${esc(tmpName)}</code> · SL cần: <b>${it.qty}</b>
+    </div>
+    <div class="tabbar" style="margin-bottom:10px">
+      <button data-rtab="map" class="active">🔗 Map vào LK có sẵn</button>
+      <button data-rtab="new">➕ Tạo mới vào bảng giá</button>
+    </div>
+
+    <div id="rtab-map">
+      <div style="position:relative">
+        <input id="rsv-search" type="text" placeholder="🔎 Tìm theo tên/mã/số (VD: XL4005, 7805, giảm áp...)" style="width:100%;box-sizing:border-box" autocomplete="off"/>
+        <div id="rsv-dd" style="max-height:280px;overflow-y:auto;border:1px solid var(--line);border-radius:6px;margin-top:4px;display:none"></div>
+      </div>
+      <div id="rsv-picked" style="margin-top:10px"></div>
+    </div>
+
+    <div id="rtab-new" style="display:none">
+      <div class="field"><label>Tên chuẩn *</label>
+        <input id="new-name" value="${esc(tmpName)}" placeholder="VD: Mạch giảm áp XL4005"/></div>
+      <div class="row">
+        <div class="field" style="flex:1"><label>Đơn vị tính *</label>
+          <input id="new-unit" value="${esc(it.unit || 'cái')}" placeholder="VD: cái, con, cuộn, m..."/></div>
+        <div class="field" style="flex:1"><label>Giá tham khảo (đ)</label>
+          <input id="new-price" type="number" value="0" placeholder="0 nếu chưa biết"/></div>
+      </div>
+      <div class="field"><label>Ghi chú (tuỳ chọn)</label>
+        <input id="new-note" placeholder="VD: Mua Shopee, mã nhà SX..."/></div>
+      <p class="help">💡 Sau khi tạo, LK sẽ xuất hiện trong <b>Bảng giá</b> + <b>Kho</b> với tồn ban đầu <b>= 0</b>. Admin cần nhập kho bổ sung sau để duyệt phiếu này.</p>
+    </div>
+  `, `
+    <button class="btn secondary" onclick="document.getElementById('mx').click()">Huỷ</button>
+    <button class="btn" id="rsv-save" disabled>💾 Xác định</button>
+  `, "lg");
+
+  const saveBtn = document.getElementById("rsv-save");
+  let picked = null;    // Nếu map: { id, name, unit }
+  let mode = "map";
+
+  // Toggle tabs
+  const mapPane = document.getElementById("rtab-map");
+  const newPane = document.getElementById("rtab-new");
+  document.querySelectorAll("[data-rtab]").forEach(btn => {
+    btn.onclick = () => {
+      mode = btn.dataset.rtab;
+      document.querySelectorAll("[data-rtab]").forEach(b => b.classList.toggle("active", b === btn));
+      mapPane.style.display = mode === "map" ? "" : "none";
+      newPane.style.display = mode === "new" ? "" : "none";
+      updateSaveBtn();
+    };
+  });
+
+  const updateSaveBtn = () => {
+    if (mode === "map") saveBtn.disabled = !picked;
+    else saveBtn.disabled = false;
+  };
+
+  const searchIn = document.getElementById("rsv-search");
+  const dd = document.getElementById("rsv-dd");
+  const pickedBox = document.getElementById("rsv-picked");
+
+  const renderDd = (q) => {
+    const query = removeVN(q.trim()).toLowerCase();
+    const terms = query.split(/\s+/).filter(Boolean);
+    const matches = terms.length
+      ? itemsIdx.filter(x => terms.every(t => x.hay.includes(t))).slice(0, 50)
+      : itemsIdx.slice(0, 50);
+    if (!matches.length) {
+      dd.innerHTML = `<div style="padding:10px;color:var(--muted);font-size:13px">Không khớp LK nào trong bảng giá. Thử tab "➕ Tạo mới".</div>`;
+    } else {
+      dd.innerHTML = matches.map(m => `<div class="rsv-opt" data-id="${m.item.id}" data-name="${esc(m.item.name)}" data-unit="${esc(m.item.unit || '')}" style="padding:8px 10px;cursor:pointer;border-bottom:1px solid var(--line);font-size:13px">
+        ${esc(m.item.name)} ${m.item.unit ? `<span class="meta">(${esc(m.item.unit)})</span>` : ""}
+      </div>`).join("");
+      dd.querySelectorAll(".rsv-opt").forEach(opt => {
+        opt.onmouseenter = () => opt.style.background = "#f3f4f6";
+        opt.onmouseleave = () => opt.style.background = "";
+        opt.onclick = () => {
+          picked = { id: opt.dataset.id, name: opt.dataset.name, unit: opt.dataset.unit };
+          pickedBox.innerHTML = `<div style="background:#ecfdf5;padding:8px 10px;border-radius:6px;font-size:13px">
+            ✓ Đã chọn: <b>${esc(picked.name)}</b> ${picked.unit ? `(${esc(picked.unit)})` : ""}
+          </div>`;
+          searchIn.value = picked.name;
+          dd.style.display = "none";
+          updateSaveBtn();
+        };
+      });
+    }
+    dd.style.display = "block";
+  };
+
+  searchIn.oninput = () => { picked = null; pickedBox.innerHTML = ""; updateSaveBtn(); renderDd(searchIn.value); };
+  searchIn.onfocus = () => renderDd(searchIn.value);
+  searchIn.onblur = () => setTimeout(() => dd.style.display = "none", 180);
+
+  saveBtn.onclick = async (e) => {
+    e.target.disabled = true;
+    let newItem = null;
+    if (mode === "map") {
+      if (!picked) { toast("Chọn LK có sẵn", "err"); e.target.disabled = false; return; }
+      newItem = { item_id: picked.id, item_name: picked.name, unit: picked.unit, qty: it.qty };
+    } else {
+      const name = document.getElementById("new-name").value.trim();
+      const unit = document.getElementById("new-unit").value.trim();
+      const price = Number(document.getElementById("new-price").value) || 0;
+      const note = document.getElementById("new-note").value.trim();
+      if (!name) { toast("Nhập tên LK mới", "err"); e.target.disabled = false; return; }
+      if (!unit) { toast("Nhập đơn vị tính", "err"); e.target.disabled = false; return; }
+      const { data: created, error: insErr } = await sb.from("biz_price_items").insert({
+        name, unit, price, category: "item", note: note || null,
+      }).select("id,name,unit").maybeSingle();
+      if (insErr) { toast("Lỗi tạo LK mới: " + insErr.message, "err"); e.target.disabled = false; return; }
+      // Set stock = 0 (upsert)
+      await sb.from("biz_stock").upsert({ price_item_id: created.id, qty: 0, updated_at: new Date().toISOString() }, { onConflict: "price_item_id" });
+      newItem = { item_id: created.id, item_name: created.name, unit: created.unit, qty: it.qty };
+    }
+    // Cập nhật items JSON của phiếu
+    const newItems = [...req.items];
+    newItems[itemIdx] = newItem;
+    const { error: updErr } = await sb.from("biz_stock_requests").update({ items: newItems }).eq("id", req.id);
+    if (updErr) { toast("Lỗi cập nhật phiếu: " + updErr.message, "err"); e.target.disabled = false; return; }
+    // Cập nhật object local để callback xài
+    req.items = newItems;
+    toast("✓ Đã xác định LK", "ok");
+    closeModal();
+    onDone && onDone();
+  };
 }
 
 async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
@@ -8784,18 +8980,35 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
   }
 
-  // Tính shortage
+  // Tính shortage (bỏ qua LK mới)
   const shortageList = [];
   (req.items || []).forEach(it => {
+    if (!it.item_id || it.is_new) return;
     const have = stockMap[it.item_id] || 0;
     if (it.qty > have) shortageList.push({ item_id: it.item_id, name: it.item_name, need: it.qty, have, missing: it.qty - have });
   });
   const hasShortage = shortageList.length > 0;
+  // LK mới chưa định danh
+  const newItems = (req.items || []).map((it, idx) => ({ ...it, _idx: idx })).filter(it => !it.item_id || it.is_new);
+  const hasNewItem = newItems.length > 0;
 
   const canApprove = req.status === "pending";
   const canComplete = req.status === "approved";
 
   const itemRows = (req.items || []).map((it, idx) => {
+    const isNew = !it.item_id || it.is_new;
+    // Trường hợp LK mới chưa định danh
+    if (isNew) {
+      return `<tr style="background:#ecfdf5">
+        <td colspan="4">
+          <b style="color:#047857">🆕 ${esc(it.item_name)}</b>
+          <span class="badge" style="background:#047857;color:#fff;margin-left:6px">Chưa định danh</span>
+          <div class="meta" style="font-size:11px;margin-top:2px">Leader đã gõ tên tạm. Admin cần xác định LK này để duyệt phiếu.</div>
+          ${canApprove ? `<div style="margin-top:6px"><button class="btn success sm" data-resolveidx="${idx}">📝 Xác định LK này</button></div>` : ""}
+        </td>
+        <td style="text-align:right;vertical-align:top"><b>${it.qty}</b> ${esc(it.unit || "")}</td>
+      </tr>`;
+    }
     const p = priceMap[it.item_id] || {};
     const cost = costMap[it.item_id] || { avg: 0 };
     const have = stockMap[it.item_id] || 0;
@@ -8826,6 +9039,11 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     return s + price * it.qty;
   }, 0);
 
+  const newItemWarning = hasNewItem ? `
+    <div style="background:#ecfdf5;padding:10px;border-radius:6px;margin-bottom:10px;border-left:4px solid #047857">
+      <b style="color:#047857">🆕 Phiếu có ${newItems.length} linh kiện MỚI cần Admin xác định</b>
+      <p style="margin:4px 0 0;font-size:12px">Leader đã gõ tên tạm (không tìm thấy trong kho). Admin cần: <b>(1)</b> map vào LK có sẵn trong bảng giá, hoặc <b>(2)</b> tạo mới vào bảng giá (SL ban đầu = 0). Sau khi tất cả LK đã xác định mới có thể <b>Duyệt</b>.</p>
+    </div>` : "";
   const shortageWarning = hasShortage ? `
     <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:10px;border-left:4px solid #d97706">
       <b style="color:#92400e">⚠ Phiếu có ${shortageList.length} linh kiện thiếu kho</b>
@@ -8837,6 +9055,7 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     </div>` : "";
 
   showModal(`Phiếu xuất kho ${req.code}`, `
+    ${newItemWarning}
     ${shortageWarning}
     <div class="card" style="margin-bottom:10px">
       <div><b>Leader đề xuất:</b> ${esc(leader)}</div>
@@ -8862,7 +9081,7 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
   `, `
     <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
     <button class="btn ghost" id="sr-print">🖨 In PDF</button>
-    ${canApprove ? '<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve">✓ Duyệt</button>' : ""}
+    ${canApprove ? `<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve"${hasNewItem ? ' disabled title="Còn LK mới chưa xác định — bấm 📝 Xác định LK trước"' : ''}>✓ Duyệt</button>` : ""}
     ${canComplete ? `<button class="btn" id="sr-complete"${hasShortage ? ' disabled title="Kho chưa đủ — vào Kho nhập bổ sung trước"' : ''}>✅ Hoàn tất (auto tạo HĐ)</button>` : ""}
   `, "lg");
 
@@ -8873,6 +9092,15 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     state.params.btab = "stock";
     render();
   };
+
+  // Handler nút "📝 Xác định LK" cho từng dòng LK mới
+  document.querySelectorAll("[data-resolveidx]").forEach(btn => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.resolveidx);
+      // Khi resolve xong, truyền null cho stockMap để refetch (có thể vừa có LK mới = 0 stock)
+      openResolveNewItemModal(req, idx, () => openAdminReviewModal(req, projMap, leaderMap, null));
+    };
+  });
 
   // Recompute total khi admin chỉnh đơn giá
   if (canComplete) {
