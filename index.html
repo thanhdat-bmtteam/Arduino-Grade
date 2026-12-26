@@ -3751,7 +3751,7 @@ const TASK_POINTS_MAP = {
   "ý tưởng": 3, "viết đề cương": 3,
   "viết chương trình": 2,
   "thiết kế mô hình": 2,
-  "thiết kế mạch": 1.5,
+  "thiết kế mạch": 2,
   "hàn mạch": 0.5, "lắp ráp mô hình": 0.5, "viết báo cáo": 0.5, "nhiệm vụ khác": 0.5,
 };
 function taskPoint(title) {
@@ -3971,11 +3971,13 @@ async function bizReports() {
     exportFileName = `bao-cao-loi-nhuan-${year}-${period}.png`;
   }
   else if (sub === "personal") {
-    const [{ data: tasks }, { data: profiles }] = await Promise.all([
+    const [{ data: tasks }, { data: profiles }, { data: excRow }] = await Promise.all([
       sb.from("biz_tasks").select("id,title,assignee_id,status,updated_at,created_at").eq("status", "done"),
       sb.from("profiles").select("id,full_name,email,role"),
+      sb.from("biz_settings").select("value").eq("key", "report_exclude_leaders").maybeSingle(),
     ]);
     const leaderMap = {}; (profiles || []).forEach(p => { if (p.role === "leader") leaderMap[p.id] = p; });
+    const excludedIds = new Set(((excRow && excRow.value && excRow.value.ids) || []));
 
     const inYear = (tasks || []).filter(t => {
       const d = t.updated_at || t.created_at;
@@ -3985,6 +3987,7 @@ async function bizReports() {
     const perLeader = {};
     inYear.forEach(t => {
       if (!t.assignee_id) return;
+      if (excludedIds.has(t.assignee_id)) return;  // bỏ qua leader bị ẩn
       const lead = leaderMap[t.assignee_id];
       if (!lead) return;
       const pt = taskPoint(t.title);
@@ -4030,7 +4033,8 @@ async function bizReports() {
       const winnersHTML = group.map(r => {
         const name = r.leader.full_name || r.leader.email || "?";
         const initial = (name.trim().split(/\s+/).pop() || "?")[0].toUpperCase();
-        return `<div style="display:flex;flex-direction:column;align-items:center;margin:0 6px 8px">
+        return `<div style="display:flex;flex-direction:column;align-items:center;margin:0 6px 8px;position:relative">
+          <button class="rpt-hide" data-leaderid="${r.leader.id}" data-leadername="${esc(name)}" title="Ẩn khỏi xếp hạng" style="position:absolute;top:-6px;right:-6px;background:#fff;border:1px solid var(--line);border-radius:50%;width:22px;height:22px;cursor:pointer;font-size:12px;padding:0;line-height:1">🚫</button>
           <div style="width:56px;height:56px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900;color:#fff;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.15)">${initial}</div>
           <div style="font-weight:700;font-size:13px;margin-top:4px;text-align:center;max-width:120px;line-height:1.2">${esc(name)}</div>
           <div style="font-size:11px;color:#6b7280;margin-top:2px">${r.totalTasks} NV · <b style="color:#10b981;font-size:13px">${r.totalPoints.toFixed(1)}đ</b></div>
@@ -4057,11 +4061,13 @@ async function bizReports() {
     // --- LIST từ hạng 4 ---
     const restRows = restFlat.map((r, i) => {
       const rank = nextRank + i;
+      const name = r.leader.full_name || r.leader.email;
       return `<tr>
         <td style="text-align:center"><b>#${rank}</b></td>
-        <td><b>${esc(r.leader.full_name || r.leader.email)}</b></td>
+        <td><b>${esc(name)}</b></td>
         <td style="text-align:center"><b>${r.totalTasks}</b></td>
         <td style="text-align:center"><b style="color:#10b981">${r.totalPoints.toFixed(1)}</b></td>
+        <td style="text-align:center"><button class="rpt-hide btn ghost sm" data-leaderid="${r.leader.id}" data-leadername="${esc(name)}" title="Ẩn khỏi xếp hạng" style="padding:2px 8px">🚫</button></td>
       </tr>`;
     }).join("");
 
@@ -4071,15 +4077,21 @@ async function bizReports() {
         <div class="meta" style="font-size:12px">BMT Tech & Edu · Xuất ngày ${new Date().toLocaleDateString("vi-VN")}</div>
       </div>
       <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:12px;font-size:12px">
-        💡 <b>Cách tính điểm:</b> Ý tưởng/Đề cương <b>3đ</b> · Viết CT <b>2đ</b> · TK mô hình <b>2đ</b> · TK mạch <b>1.5đ</b> · Hàn/Lắp ráp/Báo cáo/Giải pháp/Khác <b>0.5đ</b>
+        💡 <b>Cách tính điểm:</b> Ý tưởng/Đề cương <b>3đ</b> · Viết CT <b>2đ</b> · TK mô hình <b>2đ</b> · TK mạch <b>2đ</b> · Hàn/Lắp ráp/Báo cáo/Giải pháp/Khác <b>0.5đ</b>
       </div>
       ${podiumHTML || `<div class="empty"><div class="em">👥</div><p>Chưa có nhiệm vụ nào được duyệt trong năm ${year}.</p></div>`}
       ${restFlat.length ? `
         <h3 style="font-size:14px;margin:12px 0 6px;color:#374151">📋 Danh sách còn lại</h3>
         <div class="table-wrap"><table style="font-size:14px">
-          <thead><tr><th style="text-align:center;width:70px">Hạng</th><th>Leader</th><th style="text-align:center;width:90px">Số NV</th><th style="text-align:center;width:100px">Điểm</th></tr></thead>
+          <thead><tr><th style="text-align:center;width:70px">Hạng</th><th>Leader</th><th style="text-align:center;width:90px">Số NV</th><th style="text-align:center;width:100px">Điểm</th><th style="width:50px"></th></tr></thead>
           <tbody>${restRows}</tbody>
         </table></div>
+      ` : ""}
+      ${excludedIds.size > 0 ? `
+        <div style="margin-top:14px;padding:10px;background:#f9fafb;border-radius:6px;font-size:13px">
+          🚫 <b>${excludedIds.size} leader đang bị ẩn khỏi xếp hạng.</b>
+          <button class="btn ghost sm" id="rpt-manage-excluded" style="margin-left:6px">⚙ Quản lý danh sách ẩn</button>
+        </div>
       ` : ""}
     `;
     exportFileName = `bao-cao-ca-nhan-${year}.png`;
@@ -4105,6 +4117,54 @@ async function bizReports() {
   const pq = document.getElementById("rpt-period-q");
   if (pm) pm.onclick = () => { state.params.rpt_period = "month"; bizReports(); };
   if (pq) pq.onclick = () => { state.params.rpt_period = "quarter"; bizReports(); };
+
+  // Handlers ẩn leader khỏi xếp hạng (chỉ có trong sub-tab personal)
+  document.querySelectorAll(".rpt-hide").forEach(btn => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const leaderId = btn.dataset.leaderid;
+      const leaderName = btn.dataset.leadername;
+      if (!confirm(`Ẩn "${leaderName}" khỏi bảng xếp hạng hiệu suất?\n\nLeader này sẽ không hiện trong báo cáo. Có thể bỏ ẩn bất cứ lúc nào qua "⚙ Quản lý danh sách ẩn".`)) return;
+      const { data: row } = await sb.from("biz_settings").select("value").eq("key", "report_exclude_leaders").maybeSingle();
+      const cur = new Set(((row && row.value && row.value.ids) || []));
+      cur.add(leaderId);
+      const { error } = await sb.from("biz_settings").upsert({ key: "report_exclude_leaders", value: { ids: [...cur] } }, { onConflict: "key" });
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast(`Đã ẩn "${leaderName}" khỏi bảng xếp hạng`, "ok");
+      bizReports();
+    };
+  });
+
+  // Nút quản lý danh sách ẩn
+  const mgBtn = document.getElementById("rpt-manage-excluded");
+  if (mgBtn) mgBtn.onclick = async () => {
+    const [{ data: profs }, { data: row }] = await Promise.all([
+      sb.from("profiles").select("id,full_name,email").eq("role", "leader"),
+      sb.from("biz_settings").select("value").eq("key", "report_exclude_leaders").maybeSingle(),
+    ]);
+    const ids = new Set(((row && row.value && row.value.ids) || []));
+    const excludedLeaders = (profs || []).filter(p => ids.has(p.id));
+    if (!excludedLeaders.length) { toast("Chưa có leader nào bị ẩn", "ok"); return; }
+    const rows = excludedLeaders.map(l => `<tr>
+      <td>${esc(l.full_name || l.email)}</td>
+      <td style="text-align:right"><button class="btn success sm" data-unhide="${l.id}">↺ Hiện lại</button></td>
+    </tr>`).join("");
+    showModal("⚙ Quản lý leader bị ẩn khỏi xếp hạng", `
+      <p class="meta" style="margin:0 0 8px">Các leader dưới đây đang không hiện trong bảng xếp hạng. Bấm "↺ Hiện lại" để bỏ ẩn.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Leader</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    `, `<button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>`);
+    document.querySelectorAll("[data-unhide]").forEach(b => b.onclick = async () => {
+      const id = b.dataset.unhide;
+      const newIds = [...ids].filter(x => x !== id);
+      const { error } = await sb.from("biz_settings").upsert({ key: "report_exclude_leaders", value: { ids: newIds } }, { onConflict: "key" });
+      if (error) return toast("Lỗi: " + error.message, "err");
+      toast("Đã bỏ ẩn", "ok");
+      closeModal(); bizReports();
+    });
+  };
 }
 
 async function openProjectModal(ex) {
