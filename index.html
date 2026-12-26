@@ -8414,13 +8414,20 @@ async function leaderStockView() {
   setContent(`
     <div class="section-title"><h2>Kho linh kiện</h2></div>
     <div id="lsv-content">${loadingHTML()}</div>`);
-  const [{ data: items }, { data: stocks }, { data: myReqs }] = await Promise.all([
+  const [{ data: items }, { data: stocks }, { data: myReqs }, { data: allActiveReqs }] = await Promise.all([
     sb.from("biz_price_items").select("id,name,unit,category").eq("category", "item").order("name"),
     sb.from("biz_stock").select("*"),
     sb.from("biz_stock_requests").select("*").eq("leader_id", state.profile.id).order("created_at", { ascending: false }).limit(20),
+    sb.from("biz_stock_requests").select("id,leader_id,items").in("status", ["pending", "approved"]),
   ]);
   const qty = {}; (stocks || []).forEach(r => qty[r.price_item_id] = Number(r.qty) || 0);
   const list = items || [];
+  // reserved map từ TẤT CẢ phiếu pending/approved (bao gồm cả mình)
+  const reservedAll = {};
+  (allActiveReqs || []).forEach(r => (r.items || []).forEach(it => {
+    if (!it.item_id) return;
+    reservedAll[it.item_id] = (reservedAll[it.item_id] || 0) + Number(it.qty || 0);
+  }));
   const stt = (s) => ({
     pending: '<span class="badge amber">⏳ Chờ duyệt</span>',
     approved: '<span class="badge blue">✓ Đã duyệt, chờ lấy</span>',
@@ -8451,12 +8458,20 @@ async function leaderStockView() {
       <input id="lsv-search" placeholder="🔎 Tìm linh kiện..." style="max-width:240px"/>
     </div>
     <h3 style="font-size:14px;margin:0 0 6px">Tồn kho hiện tại</h3>
+    <p class="meta" style="font-size:12px;margin:0 0 6px">💡 Cột <b>"Còn cho mình"</b> = Tồn − đã bị các phiếu chờ duyệt/đã duyệt xin trước. Đây là số thực tế bạn có thể đề xuất.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right">Tồn kho</th></tr></thead>
-      <tbody id="lsv-tbody">${list.map(p => `<tr data-name="${esc((p.name||"").toLowerCase())}">
-        <td>${esc(p.name)}</td><td>${esc(p.unit || "")}</td>
-        <td style="text-align:right"><b style="color:${(qty[p.id]||0) <= 0 ? 'var(--red)' : (qty[p.id]||0) < 5 ? 'var(--amber)' : 'var(--green)'}">${qty[p.id] || 0}</b></td>
-      </tr>`).join("")}</tbody>
+      <thead><tr><th>Tên linh kiện</th><th>ĐVT</th><th style="text-align:right">Tồn kho</th><th style="text-align:right">Đã bị xin</th><th style="text-align:right">Còn cho mình</th></tr></thead>
+      <tbody id="lsv-tbody">${list.map(p => {
+        const stock = qty[p.id] || 0;
+        const reserved = reservedAll[p.id] || 0;
+        const avail = stock - reserved;
+        return `<tr data-name="${esc((p.name||"").toLowerCase())}">
+          <td>${esc(p.name)}</td><td>${esc(p.unit || "")}</td>
+          <td style="text-align:right">${stock}</td>
+          <td style="text-align:right">${reserved > 0 ? `<span style="color:#d97706">🔒 ${reserved}</span>` : "—"}</td>
+          <td style="text-align:right"><b style="color:${avail <= 0 ? 'var(--red)' : avail < 5 ? 'var(--amber)' : 'var(--green)'}">${avail}</b></td>
+        </tr>`;
+      }).join("")}</tbody>
     </table></div>
     <h3 style="font-size:14px;margin:16px 0 6px">Phiếu đề xuất của tôi</h3>
     <div class="table-wrap"><table>
@@ -8470,12 +8485,25 @@ async function leaderStockView() {
       tr.style.display = !q || (tr.dataset.name || "").includes(q) ? "" : "none";
     });
   };
-  document.getElementById("lsv-new").onclick = () => openStockRequestModal(list, qty);
+  // Hàm tính effective qty: tồn − reserved bởi các phiếu khác (trừ phiếu đang sửa)
+  const computeEffectiveQty = (excludeTicketId) => {
+    const map = {};
+    list.forEach(p => map[p.id] = qty[p.id] || 0);
+    (allActiveReqs || []).forEach(r => {
+      if (r.id === excludeTicketId) return;
+      (r.items || []).forEach(it => {
+        if (!it.item_id) return;
+        map[it.item_id] = (map[it.item_id] || 0) - Number(it.qty || 0);
+      });
+    });
+    return map;
+  };
+  document.getElementById("lsv-new").onclick = () => openStockRequestModal(list, computeEffectiveQty(null));
   on("[data-lsvedit]", "click", (e) => {
     const r = myReqMap[e.currentTarget.dataset.lsvedit];
     if (!r) return;
     if (r.status !== "pending") return toast("Phiếu đã được duyệt, không sửa được. Tạo phiếu mới.", "err");
-    openStockRequestModal(list, qty, r);
+    openStockRequestModal(list, computeEffectiveQty(r.id), r);
   }, document.getElementById("lsv-content"));
   on("[data-lsvdel]", "click", async (e) => {
     const id = e.currentTarget.dataset.lsvdel;
@@ -8771,13 +8799,37 @@ async function adminStockRequests() {
   const leaderMap = {}; (leaders || []).forEach(l => leaderMap[l.id] = l.full_name);
   const stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
 
-  // Tính shortage cho mỗi phiếu (bỏ qua LK mới chưa định danh)
+  // Tính tổng "reserved by other tickets" cho mỗi item_id (loại trừ phiếu đang xét)
+  const reservedByOthers = (ticketId) => {
+    const map = {};
+    (reqs || []).forEach(r => {
+      if (r.id === ticketId) return;
+      (r.items || []).forEach(it => {
+        if (!it.item_id) return;
+        map[it.item_id] = (map[it.item_id] || 0) + Number(it.qty || 0);
+      });
+    });
+    return map;
+  };
+
+  // Tính shortage cho mỗi phiếu (TÍNH CẢ các phiếu khác đang xin cùng LK)
   const shortageOf = (r) => {
+    const res = reservedByOthers(r.id);
     const sh = [];
     (r.items || []).forEach(it => {
       if (!it.item_id || it.is_new) return;
       const have = stockMap[it.item_id] || 0;
-      if (it.qty > have) sh.push({ name: it.item_name, need: it.qty, have, missing: it.qty - have });
+      const resOthers = res[it.item_id] || 0;
+      const availForMe = have - resOthers;
+      if (it.qty > availForMe) {
+        sh.push({
+          name: it.item_name,
+          need: it.qty,
+          have,
+          resOthers,
+          missing: it.qty - availForMe,
+        });
+      }
     });
     return sh;
   };
@@ -8822,7 +8874,10 @@ async function adminStockRequests() {
     </table></div>
     <p class="meta" style="margin-top:8px">Phiếu đã hoàn tất sẽ hiện trong tab Hoá đơn (đã tự tạo HĐ + khoản chi + trừ kho).</p>`;
   const reqMap = {}; (reqs || []).forEach(r => reqMap[r.id] = r);
-  on("[data-srview]", "click", (e) => openAdminReviewModal(reqMap[e.currentTarget.dataset.srview], projMap, leaderMap, stockMap), bcontent());
+  on("[data-srview]", "click", (e) => {
+    const r = reqMap[e.currentTarget.dataset.srview];
+    openAdminReviewModal(r, projMap, leaderMap, stockMap, reservedByOthers(r.id));
+  }, bcontent());
 }
 
 // Modal để Admin xác định 1 LK mới trong phiếu (map vào có sẵn hoặc tạo mới)
@@ -8968,32 +9023,46 @@ async function openResolveNewItemModal(req, itemIdx, onDone) {
   };
 }
 
-async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
+async function openAdminReviewModal(req, projMap, leaderMap, stockMap, reservedMap) {
   const proj = projMap[req.project_id] || {};
   const leader = leaderMap[req.leader_id] || "?";
   const itemIds = (req.items || []).map(i => i.item_id);
-  // Load bảng giá + tính sẵn 2 giá gợi ý (Average + FIFO) cho mỗi item
   const { data: prices } = await sb.from("biz_price_items").select("id,name,unit,price").in("id", itemIds);
   const priceMap = {}; (prices || []).forEach(p => priceMap[p.id] = p);
-  // Query giá TB cho từng item (dùng SQL function)
   const costMap = {};
   await Promise.all((req.items || []).map(async (it) => {
     const avgRes = await sb.rpc("fn_stock_avg_cost", { p_item_id: it.item_id });
     costMap[it.item_id] = { avg: Number(avgRes.data) || 0 };
   }));
 
-  // Nếu stockMap không được truyền vào (gọi từ nơi khác) → load tại chỗ
+  // Nếu stockMap/reservedMap không được truyền → load lại
   if (!stockMap) {
     const { data: stocks } = await sb.from("biz_stock").select("price_item_id,qty").in("price_item_id", itemIds);
     stockMap = {}; (stocks || []).forEach(s => stockMap[s.price_item_id] = Number(s.qty) || 0);
   }
+  if (!reservedMap) {
+    const { data: otherReqs } = await sb.from("biz_stock_requests")
+      .select("id,items")
+      .in("status", ["pending", "approved"])
+      .neq("id", req.id);
+    reservedMap = {};
+    (otherReqs || []).forEach(o => (o.items || []).forEach(it => {
+      if (!it.item_id) return;
+      reservedMap[it.item_id] = (reservedMap[it.item_id] || 0) + Number(it.qty || 0);
+    }));
+  }
 
-  // Tính shortage (bỏ qua LK mới)
+  // Tính shortage TÍNH CẢ reservedByOthers
   const shortageList = [];
   (req.items || []).forEach(it => {
     if (!it.item_id || it.is_new) return;
     const have = stockMap[it.item_id] || 0;
-    if (it.qty > have) shortageList.push({ item_id: it.item_id, name: it.item_name, need: it.qty, have, missing: it.qty - have });
+    const resOthers = reservedMap[it.item_id] || 0;
+    const availForMe = have - resOthers;
+    if (it.qty > availForMe) shortageList.push({
+      item_id: it.item_id, name: it.item_name, need: it.qty, have, resOthers,
+      missing: it.qty - availForMe,
+    });
   });
   const hasShortage = shortageList.length > 0;
   // LK mới chưa định danh
@@ -9020,9 +9089,13 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     const p = priceMap[it.item_id] || {};
     const cost = costMap[it.item_id] || { avg: 0 };
     const have = stockMap[it.item_id] || 0;
-    const missing = it.qty - have;
-    const shortBadge = missing > 0 ? ` <span class="badge red" title="Kho còn ${have}, cần ${it.qty}">⚠ Thiếu ${missing}</span>` : "";
-    // Ưu tiên: giá đã lưu > giá TB > bảng giá
+    const resOthers = reservedMap[it.item_id] || 0;
+    const availForMe = have - resOthers;
+    const missing = it.qty - availForMe;
+    const shortBadge = missing > 0 ? ` <span class="badge red" title="Có thể dùng cho phiếu này: ${availForMe}, cần ${it.qty}">⚠ Thiếu ${missing}</span>` : "";
+    const resNote = resOthers > 0
+      ? `<div class="meta" style="font-size:11px">Kho: ${have} · <span style="color:#d97706">🔒 Phiếu khác đã xin: ${resOthers}</span> → còn ${availForMe} cho phiếu này</div>`
+      : `<div class="meta" style="font-size:11px">Kho: ${have}</div>`;
     const defaultPrice = it.unit_price != null ? it.unit_price : (cost.avg || p.price || 0);
     const amt = defaultPrice * it.qty;
     const priceCell = canComplete
@@ -9033,7 +9106,7 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
          </div>`
       : fmtVND(defaultPrice);
     return `<tr${missing > 0 ? ' style="background:#fef3c7"' : ''}>
-      <td>${esc(p.name || it.item_name)}${shortBadge}<div class="meta" style="font-size:11px">Kho: ${have}</div></td>
+      <td>${esc(p.name || it.item_name)}${shortBadge}${resNote}</td>
       <td style="text-align:right">${it.qty}</td>
       <td>${esc(p.unit || it.unit || "")}</td>
       <td style="text-align:right">${priceCell}</td>
@@ -9054,9 +9127,9 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap) {
     </div>` : "";
   const shortageWarning = hasShortage ? `
     <div style="background:#fef3c7;padding:10px;border-radius:6px;margin-bottom:10px;border-left:4px solid #d97706">
-      <b style="color:#92400e">⚠ Phiếu có ${shortageList.length} linh kiện thiếu kho</b>
+      <b style="color:#92400e">⚠ Phiếu có ${shortageList.length} linh kiện thiếu kho (tính cả các phiếu khác đang xin)</b>
       <ul style="margin:6px 0 0 20px;padding:0;font-size:13px;color:#92400e">
-        ${shortageList.map(s => `<li><b>${esc(s.name)}</b>: cần <b>${s.need}</b>, kho còn <b>${s.have}</b> → <b>thiếu ${s.missing}</b></li>`).join("")}
+        ${shortageList.map(s => `<li><b>${esc(s.name)}</b>: cần <b>${s.need}</b>, kho còn <b>${s.have}</b>${s.resOthers > 0 ? `, phiếu khác đã xin <b>${s.resOthers}</b>` : ''} → <b>thiếu ${s.missing}</b></li>`).join("")}
       </ul>
       <p style="margin:6px 0 0;font-size:12px">💡 Có thể <b>Duyệt</b> trước để leader biết. Nhưng để <b>Hoàn tất</b>, cần vào tab <b>Kho → ➕ Nhập kho bổ sung</b> nhập đủ số lượng thiếu trước.</p>
       <button class="btn secondary sm" id="sr-goto-stock" style="margin-top:6px">📦 Vào Kho nhập bổ sung</button>
