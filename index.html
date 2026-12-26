@@ -8517,9 +8517,11 @@ async function leaderStockView() {
   }, document.getElementById("lsv-content"));
 }
 
-async function openStockRequestModal(items, qtyMap, ex) {
+async function openStockRequestModal(items, qtyMap, ex, opts) {
   ex = ex || null;
+  opts = opts || {};
   const isEdit = !!(ex && ex.id);
+  const isAdminEdit = !!opts.isAdminEdit;  // Admin chỉnh LK ở phiếu đã duyệt
   const { data: projects } = await sb.from("biz_projects")
     .select("id,name")
     .is("completed_at", null)
@@ -8535,7 +8537,9 @@ async function openStockRequestModal(items, qtyMap, ex) {
   // Khi sửa, cho phép request_date nhỏ hơn hôm nay (phiếu cũ)
   const minDate = isEdit ? "" : todayStr;
 
-  showModal(isEdit ? `Sửa phiếu ${ex.code || ""}` : "Đề xuất xuất kho", `
+  showModal(
+    isAdminEdit ? `✎ Admin sửa LK — ${ex.code || ""}` :
+    isEdit ? `Sửa phiếu ${ex.code || ""}` : "Đề xuất xuất kho", `
     <div class="row">
       <div class="field"><label>Dự án *</label>
         <select id="sr-proj"><option value="">— Chọn dự án —</option>
@@ -8745,8 +8749,14 @@ async function openStockRequestModal(items, qtyMap, ex) {
     let error, savedData;
     if (isEdit) {
       const { data: fresh } = await sb.from("biz_stock_requests").select("status").eq("id", ex.id).maybeSingle();
-      if (!fresh || fresh.status !== "pending") {
-        toast("Phiếu đã được Admin duyệt/xử lý, không sửa được. Hãy tạo phiếu mới.", "err");
+      // Leader: chỉ sửa khi pending. Admin: cho sửa cả pending + approved
+      const allowed = isAdminEdit
+        ? (fresh && ["pending", "approved"].includes(fresh.status))
+        : (fresh && fresh.status === "pending");
+      if (!allowed) {
+        toast(isAdminEdit
+          ? "Phiếu đã hoàn tất/từ chối, không sửa được."
+          : "Phiếu đã được Admin duyệt/xử lý, không sửa được. Hãy tạo phiếu mới.", "err");
         e.target.disabled = false; return;
       }
       const res = await sb.from("biz_stock_requests").update({
@@ -8781,7 +8791,9 @@ async function openStockRequestModal(items, qtyMap, ex) {
       : `Đã gửi đề xuất — ${items2.length} LK${flagStr}`;
     toast(okMsg, "ok");
     closeModal();
-    leaderStockView();
+    if (opts.onDone) opts.onDone();
+    else if (state.profile.role === "admin") adminStockRequests();
+    else leaderStockView();
   };
 }
 
@@ -9162,9 +9174,36 @@ async function openAdminReviewModal(req, projMap, leaderMap, stockMap, reservedM
   `, `
     <button class="btn secondary" onclick="document.getElementById('mx').click()">Đóng</button>
     <button class="btn ghost" id="sr-print">🖨 In PDF</button>
+    ${(canApprove || canComplete) ? `<button class="btn ghost" id="sr-edit-items" title="Sửa LK/SL khi không mua được đúng mã Leader yêu cầu">✎ Sửa LK</button>` : ""}
     ${canApprove ? `<button class="btn danger" id="sr-reject">Từ chối</button><button class="btn success" id="sr-approve"${hasNewItem ? ' disabled title="Còn LK mới chưa xác định — bấm 📝 Xác định LK trước"' : ''}>✓ Duyệt</button>` : ""}
     ${canComplete ? `<button class="btn" id="sr-complete"${hasShortage ? ' disabled title="Kho chưa đủ — vào Kho nhập bổ sung trước"' : ''}>✅ Hoàn tất (auto tạo HĐ)</button>` : ""}
   `, "lg");
+
+  // Nút "✎ Sửa LK" cho Admin
+  const editBtn = document.getElementById("sr-edit-items");
+  if (editBtn) editBtn.onclick = async () => {
+    // Load danh sách LK + tồn kho + effective qty
+    const [{ data: allItems }, { data: stocks }, { data: allActiveReqs }] = await Promise.all([
+      sb.from("biz_price_items").select("id,name,unit,category").eq("category", "item").order("name"),
+      sb.from("biz_stock").select("*"),
+      sb.from("biz_stock_requests").select("id,items").in("status", ["pending", "approved"]),
+    ]);
+    const effQty = {};
+    (allItems || []).forEach(p => {
+      const stock = Number((stocks || []).find(s => s.price_item_id === p.id)?.qty) || 0;
+      let reserved = 0;
+      (allActiveReqs || []).forEach(r => {
+        if (r.id === req.id) return;
+        (r.items || []).forEach(it => { if (it.item_id === p.id) reserved += Number(it.qty || 0); });
+      });
+      effQty[p.id] = stock - reserved;
+    });
+    closeModal();
+    openStockRequestModal(allItems || [], effQty, req, {
+      isAdminEdit: true,
+      onDone: () => openAdminReviewModal(req, projMap, leaderMap, null, null),
+    });
+  };
 
   // Nút vào Kho nhập bổ sung
   const gotoBtn = document.getElementById("sr-goto-stock");
