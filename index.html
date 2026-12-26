@@ -3751,7 +3751,7 @@ const TASK_POINTS_MAP = {
   "ý tưởng": 3, "viết đề cương": 3,
   "viết chương trình": 2,
   "thiết kế mô hình": 2,
-  "thiết kế mạch": 2,
+  "thiết kế mạch": 1.5,
   "hàn mạch": 0.5, "lắp ráp mô hình": 0.5, "viết báo cáo": 0.5, "nhiệm vụ khác": 0.5,
 };
 function taskPoint(title) {
@@ -4077,7 +4077,7 @@ async function bizReports() {
         <div class="meta" style="font-size:12px">BMT Tech & Edu · Xuất ngày ${new Date().toLocaleDateString("vi-VN")}</div>
       </div>
       <div style="background:#eff6ff;padding:10px;border-radius:6px;margin-bottom:12px;font-size:12px">
-        💡 <b>Cách tính điểm:</b> Ý tưởng/Đề cương <b>3đ</b> · Viết CT <b>2đ</b> · TK mô hình <b>2đ</b> · TK mạch <b>2đ</b> · Hàn/Lắp ráp/Báo cáo/Giải pháp/Khác <b>0.5đ</b>
+        💡 <b>Cách tính điểm:</b> Ý tưởng/Đề cương <b>3đ</b> · Viết CT <b>2đ</b> · TK mô hình <b>2đ</b> · TK mạch <b>1.5đ</b> · Hàn/Lắp ráp/Báo cáo/Giải pháp/Khác <b>0.5đ</b>
       </div>
       ${podiumHTML || `<div class="empty"><div class="em">👥</div><p>Chưa có nhiệm vụ nào được duyệt trong năm ${year}.</p></div>`}
       ${restFlat.length ? `
